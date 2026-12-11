@@ -103,9 +103,8 @@ impl SpatialGrid {
         let mut best_id = None;
         let mut best_dist = f64::INFINITY;
 
-        // Expand Chebyshev rings around the target cell until we find at least one node,
-        // then inspect one additional ring to guard against diagonal boundary skew.
-        let mut found_ring: Option<usize> = None;
+        // Expand Chebyshev rings around the target cell until the best found distance is
+        // guaranteed <= any possible point outside the inspected box [r_min..=r_max, c_min..=c_max].
         for radius in 0..self.dims {
             let r_min = center_r.saturating_sub(radius);
             let r_max = (center_r + radius).min(self.dims - 1);
@@ -132,10 +131,45 @@ impl SpatialGrid {
             }
 
             if best_id.is_some() {
-                match found_ring {
-                    None => found_ring = Some(radius),
-                    Some(first) if radius > first => break,
-                    _ => {}
+                let max_abs_lat = self
+                    .bbox
+                    .min_lat
+                    .abs()
+                    .max(self.bbox.max_lat.abs())
+                    .max(target.lat.abs());
+                let mut min_outside = f64::INFINITY;
+                if r_min > 0 {
+                    let edge_lat =
+                        self.bbox.min_lat + (r_min as f64 / self.dims as f64) * self.lat_span;
+                    min_outside =
+                        min_outside.min(haversine_meters(target, Coord::new(edge_lat, target.lon)));
+                }
+                if r_max + 1 < self.dims {
+                    let edge_lat =
+                        self.bbox.min_lat + ((r_max + 1) as f64 / self.dims as f64) * self.lat_span;
+                    min_outside =
+                        min_outside.min(haversine_meters(target, Coord::new(edge_lat, target.lon)));
+                }
+                if c_min > 0 {
+                    let edge_lon =
+                        self.bbox.min_lon + (c_min as f64 / self.dims as f64) * self.lon_span;
+                    let d_lon = haversine_meters(
+                        Coord::new(max_abs_lat, target.lon),
+                        Coord::new(max_abs_lat, edge_lon),
+                    ) * 0.99;
+                    min_outside = min_outside.min(d_lon);
+                }
+                if c_max + 1 < self.dims {
+                    let edge_lon =
+                        self.bbox.min_lon + ((c_max + 1) as f64 / self.dims as f64) * self.lon_span;
+                    let d_lon = haversine_meters(
+                        Coord::new(max_abs_lat, target.lon),
+                        Coord::new(max_abs_lat, edge_lon),
+                    ) * 0.99;
+                    min_outside = min_outside.min(d_lon);
+                }
+                if best_dist <= min_outside {
+                    break;
                 }
             }
         }

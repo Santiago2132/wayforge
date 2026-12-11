@@ -294,3 +294,41 @@ fn spatial_nearest_node_snapping_matches_exact_minimum() {
     assert!(graph.node(snapped).is_some());
     assert!(graph.estimated_memory_bytes() > graph.node_count() * 16);
 }
+
+#[test]
+fn spatial_snapping_exact_across_metro_voids() {
+    let (graph, _, _) =
+        wayforge_core::generate_urban_network(&wayforge_core::UrbanConfig::quickstart_metro());
+    let bbox = graph.bounding_box();
+    let dlat = bbox.max_lat - bbox.min_lat;
+    let dlon = bbox.max_lon - bbox.min_lon;
+    let mut rng = Xorshift64(0x1234_5678_9ABC_DEF0);
+
+    for i in 0..100 {
+        // Sample across the whole bounding box (including river and central park voids).
+        let f_lat = ((rng.next_u64() % 10_000) as f64) / 10_000.0;
+        let f_lon = ((rng.next_u64() % 10_000) as f64) / 10_000.0;
+        let query = if i < 10 {
+            // Explicitly probe inside central park void (~0.66 lat frac, ~0.24 lon frac)
+            Coord::new(
+                bbox.min_lat + (0.62 + 0.008 * i as f64) * dlat,
+                bbox.min_lon + (0.20 + 0.008 * i as f64) * dlon,
+            )
+        } else {
+            Coord::new(bbox.min_lat + f_lat * dlat, bbox.min_lon + f_lon * dlon)
+        };
+
+        let (_, snapped_dist) = graph.nearest_node(query).unwrap();
+        let mut exact_min = f64::INFINITY;
+        for node in graph.nodes() {
+            let d = wayforge_core::haversine_meters(query, node.coord);
+            if d < exact_min {
+                exact_min = d;
+            }
+        }
+        assert!(
+            (snapped_dist - exact_min).abs() < 1e-6,
+            "Snapping mismatch at sample {i}: grid={snapped_dist} exact={exact_min}"
+        );
+    }
+}
