@@ -1,0 +1,34 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+criterion/
+
+# Node / Web frontend
+node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Geospatial datasets (keep large PBF extracts out of git)
+*.pbf
+*.osm.pbf
+*.osm
+*.o5m
+*.geojson.tmp
+
+# OS / Editor / Logs
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.vscode/
+.idea/
