@@ -150,6 +150,7 @@ export function App() {
         }
       } catch (err) {
         if (!cancelled) {
+          setRoute(null);
           setError(err instanceof Error ? err.message : "Route calculation failed");
         }
       } finally {
@@ -510,10 +511,20 @@ export function App() {
               <div className="metric-card accent-amber">
                 <div className="metric-label">EST. TRAVEL TIME</div>
                 <div className="metric-value mono">
-                  {route ? formatDuration(route.estimated_time_s) : "--"}
+                  {route
+                    ? formatDuration(
+                        route.profile === "simulated_traffic"
+                          ? route.total_cost
+                          : route.estimated_time_s,
+                      )
+                    : "--"}
                 </div>
                 <div className="metric-sub mono">
-                  {route ? `Cost: ${route.total_cost.toFixed(1)} ${route.cost_unit}` : ""}
+                  {route
+                    ? route.profile === "simulated_traffic"
+                      ? `Free-flow: ${formatDuration(route.estimated_time_s)}`
+                      : `Cost: ${route.total_cost.toFixed(1)} ${route.cost_unit}`
+                    : ""}
                 </div>
               </div>
             </div>
