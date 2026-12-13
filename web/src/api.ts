@@ -4,6 +4,7 @@ import type {
   Coord,
   GraphPreviewResponse,
   ProfileId,
+  RegionsResponse,
   RouteResponse,
   StatsResponse,
   TrafficConfig,
@@ -30,6 +31,18 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function fetchStats(): Promise<StatsResponse> {
   return requestJson<StatsResponse>("/api/stats");
+}
+
+export function fetchRegions(): Promise<RegionsResponse> {
+  return requestJson<RegionsResponse>("/api/regions");
+}
+
+export function selectRegion(regionId: string): Promise<StatsResponse> {
+  return requestJson<StatsResponse>("/api/regions/select", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ region_id: regionId }),
+  });
 }
 
 export function fetchGraphPreview(maxEdges = 18000): Promise<GraphPreviewResponse> {

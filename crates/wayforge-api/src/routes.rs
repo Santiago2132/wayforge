@@ -14,16 +14,18 @@ use wayforge_core::{
 use crate::error::ApiError;
 use crate::models::{
     AlgorithmComparisonEntry, AlgorithmDescriptor, CompareRequest, CompareResponse,
-    GraphPreviewQuery, GraphPreviewResponse, HealthResponse, PreviewEdge, RouteRequest,
-    RouteResponse, SnappedEndpoint, StatsResponse,
+    GraphPreviewQuery, GraphPreviewResponse, HealthResponse, PreviewEdge, RegionsResponse,
+    RouteRequest, RouteResponse, SelectRegionRequest, SnappedEndpoint, StatsResponse,
 };
-use crate::state::AppState;
+use crate::state::{ActiveDataset, AppState};
 
 /// Constructs the complete Axum router with CORS and HTTP request tracing.
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/stats", get(stats))
+        .route("/api/regions", get(list_regions))
+        .route("/api/regions/select", post(select_region))
         .route("/api/graph/preview", get(graph_preview))
         .route("/api/route", post(compute_route))
         .route("/api/compare", post(compare_algorithms))
@@ -41,18 +43,19 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     })
 }
 
-async fn stats(State(state): State<Arc<AppState>>) -> Json<StatsResponse> {
-    let mem_bytes = state.graph.estimated_memory_bytes();
-    Json(StatsResponse {
-        nodes: state.graph.node_count(),
-        edges: state.graph.edge_count(),
+fn build_stats_response(ds: &ActiveDataset) -> StatsResponse {
+    let mem_bytes = ds.graph.estimated_memory_bytes();
+    StatsResponse {
+        active_region_id: ds.region_id.clone(),
+        nodes: ds.graph.node_count(),
+        edges: ds.graph.edge_count(),
         estimated_memory_bytes: mem_bytes,
         estimated_memory_human: format_bytes(mem_bytes),
-        graph_load_time_ms: (state.report.load_time_us as f64) / 1_000.0,
-        graph_load_time_us: state.report.load_time_us,
-        dataset_name: state.report.dataset_name.clone(),
-        dataset_source: state.report.source.clone(),
-        bounding_box: state.graph.bounding_box(),
+        graph_load_time_ms: (ds.report.load_time_us as f64) / 1_000.0,
+        graph_load_time_us: ds.report.load_time_us,
+        dataset_name: ds.report.dataset_name.clone(),
+        dataset_source: ds.report.source.clone(),
+        bounding_box: ds.graph.bounding_box(),
         active_algorithms: AlgorithmKind::ALL
             .iter()
             .map(|a| AlgorithmDescriptor {
@@ -61,24 +64,60 @@ async fn stats(State(state): State<Arc<AppState>>) -> Json<StatsResponse> {
             })
             .collect(),
         cost_profiles: vec!["fastest_time", "shortest_distance", "simulated_traffic"],
-        presets: state.presets.clone(),
-    })
+        presets: ds.presets.clone(),
+    }
+}
+
+async fn stats(State(state): State<Arc<AppState>>) -> Result<Json<StatsResponse>, ApiError> {
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+    Ok(Json(build_stats_response(&ds)))
+}
+
+async fn list_regions(State(state): State<Arc<AppState>>) -> Result<Json<RegionsResponse>, ApiError> {
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+    Ok(Json(RegionsResponse {
+        active_region_id: ds.region_id.clone(),
+        regions: state.regions.clone(),
+    }))
+}
+
+async fn select_region(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SelectRegionRequest>,
+) -> Result<Json<StatsResponse>, ApiError> {
+    state
+        .select_region(&req.region_id)
+        .map_err(ApiError::BadRequest)?;
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+    Ok(Json(build_stats_response(&ds)))
 }
 
 async fn graph_preview(
     State(state): State<Arc<AppState>>,
     Query(query): Query<GraphPreviewQuery>,
-) -> Json<GraphPreviewResponse> {
+) -> Result<Json<GraphPreviewResponse>, ApiError> {
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+
     let max_edges = query.max_edges.unwrap_or(18_000).clamp(100, 40_000);
-    let all_edges = state.graph.edges();
+    let all_edges = ds.graph.edges();
     let total_edges = all_edges.len();
 
     let mut preview_edges = Vec::with_capacity(total_edges.min(max_edges));
     let mut visited_undirected =
         std::collections::HashSet::with_capacity(total_edges.min(max_edges));
 
-    // When sampling huge OSM extracts, prioritize arterial road classes (Motorway..Residential)
-    // and deduplicate bidirectional pairs visually to halve payload size while preserving full topology.
     for tier in 0..=6u8 {
         if preview_edges.len() >= max_edges {
             break;
@@ -98,10 +137,10 @@ async fn graph_preview(
                 continue;
             }
 
-            let Some(src_node) = state.graph.node(NodeId(edge.source)) else {
+            let Some(src_node) = ds.graph.node(NodeId(edge.source)) else {
                 continue;
             };
-            let Some(dst_node) = state.graph.node(NodeId(edge.target)) else {
+            let Some(dst_node) = ds.graph.node(NodeId(edge.target)) else {
                 continue;
             };
 
@@ -121,22 +160,27 @@ async fn graph_preview(
         }
     }
 
-    Json(GraphPreviewResponse {
-        bounding_box: state.graph.bounding_box(),
-        total_nodes: state.graph.node_count(),
+    Ok(Json(GraphPreviewResponse {
+        bounding_box: ds.graph.bounding_box(),
+        total_nodes: ds.graph.node_count(),
         total_edges,
         sampled_edges: preview_edges.len(),
         edges: preview_edges,
-        presets: state.presets.clone(),
-    })
+        presets: ds.presets.clone(),
+    }))
 }
 
 async fn compute_route(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RouteRequest>,
 ) -> Result<Json<RouteResponse>, ApiError> {
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+
     let (source, target) =
-        resolve_endpoints(&state, req.source_node, req.target_node, req.start, req.end)?;
+        resolve_endpoints(&ds, req.source_node, req.target_node, req.start, req.end)?;
 
     let algorithm = req.algorithm.unwrap_or(AlgorithmKind::AStar);
     let profile_kind = req.profile.unwrap_or_default();
@@ -153,7 +197,7 @@ async fn compute_route(
     };
 
     let result = find_route(
-        &state.graph,
+        &ds.graph,
         NodeId(source.node_id),
         NodeId(target.node_id),
         algorithm,
@@ -166,10 +210,10 @@ async fn compute_route(
         ))
     })?;
 
-    let node_count = state.graph.node_count().max(1);
+    let node_count = ds.graph.node_count().max(1);
     let explored_pct = ((result.nodes_explored as f64) / (node_count as f64)) * 100.0;
-    let geojson = build_geojson_feature(&state, &result, profile.as_str());
-    let explored_coords = nodes_to_lon_lat(&state, &result.explored_nodes);
+    let geojson = build_geojson_feature(&ds, &result, profile.as_str());
+    let explored_coords = nodes_to_lon_lat(&ds, &result.explored_nodes);
 
     Ok(Json(RouteResponse {
         algorithm: result.algorithm.as_str(),
@@ -195,8 +239,13 @@ async fn compare_algorithms(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CompareRequest>,
 ) -> Result<Json<CompareResponse>, ApiError> {
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+
     let (source, target) =
-        resolve_endpoints(&state, req.source_node, req.target_node, req.start, req.end)?;
+        resolve_endpoints(&ds, req.source_node, req.target_node, req.start, req.end)?;
 
     let profile_kind = req.profile.unwrap_or_default();
     let profile = req
@@ -211,10 +260,9 @@ async fn compare_algorithms(
         max_explored_coords: 50_000,
     };
 
-    // Pre-size thread-local workspace so first-call vector allocation doesn't skew Dijkstra.
     with_thread_workspace(|ws| {
         let _ = find_route_with_workspace(
-            &state.graph,
+            &ds.graph,
             NodeId(source.node_id),
             NodeId(source.node_id),
             AlgorithmKind::BidirectionalDijkstra,
@@ -226,7 +274,7 @@ async fn compare_algorithms(
     let mut results = Vec::with_capacity(AlgorithmKind::ALL.len());
     for alg in AlgorithmKind::ALL {
         let res = find_route(
-            &state.graph,
+            &ds.graph,
             NodeId(source.node_id),
             NodeId(target.node_id),
             alg,
@@ -244,7 +292,7 @@ async fn compare_algorithms(
     let baseline = &results[0];
     let baseline_explored = baseline.nodes_explored.max(1) as f64;
     let baseline_ns = baseline.latency_ns.max(1) as f64;
-    let total_nodes = state.graph.node_count().max(1) as f64;
+    let total_nodes = ds.graph.node_count().max(1) as f64;
 
     let optimal_cost_verified = results
         .iter()
@@ -269,14 +317,13 @@ async fn compare_algorithms(
                 total_cost: r.total_cost,
                 total_distance_m: r.total_distance_m,
                 estimated_time_s: r.estimated_time_s,
-                explored_coords: nodes_to_lon_lat(&state, &r.explored_nodes),
+                explored_coords: nodes_to_lon_lat(&ds, &r.explored_nodes),
             }
         })
         .collect();
 
-    // Use A* result (index 1) for canonical GeoJSON path.
     let canonical = &results[1];
-    let geojson = build_geojson_feature(&state, canonical, profile.as_str());
+    let geojson = build_geojson_feature(&ds, canonical, profile.as_str());
 
     Ok(Json(CompareResponse {
         profile: profile.as_str(),
@@ -294,25 +341,25 @@ async fn compare_algorithms(
 }
 
 fn resolve_endpoints(
-    state: &AppState,
+    ds: &ActiveDataset,
     source_node: Option<u32>,
     target_node: Option<u32>,
     start: Option<Coord>,
     end: Option<Coord>,
 ) -> Result<(SnappedEndpoint, SnappedEndpoint), ApiError> {
-    let source = resolve_single_endpoint(state, source_node, start, "start")?;
-    let target = resolve_single_endpoint(state, target_node, end, "end")?;
+    let source = resolve_single_endpoint(ds, source_node, start, "start")?;
+    let target = resolve_single_endpoint(ds, target_node, end, "end")?;
     Ok((source, target))
 }
 
 fn resolve_single_endpoint(
-    state: &AppState,
+    ds: &ActiveDataset,
     node_id: Option<u32>,
     coord: Option<Coord>,
     label: &str,
 ) -> Result<SnappedEndpoint, ApiError> {
     if let Some(id) = node_id {
-        let rec = state.graph.node(NodeId(id)).ok_or_else(|| {
+        let rec = ds.graph.node(NodeId(id)).ok_or_else(|| {
             ApiError::BadRequest(format!("{label} node_id {id} is out of graph bounds"))
         })?;
         return Ok(SnappedEndpoint {
@@ -335,12 +382,12 @@ fn resolve_single_endpoint(
         )));
     }
 
-    let (snapped_id, snap_distance_m) = state
+    let (snapped_id, snap_distance_m) = ds
         .graph
         .nearest_node(c)
         .ok_or_else(|| ApiError::NotFound("Loaded graph is empty".to_string()))?;
 
-    let rec = state.graph.node(snapped_id).ok_or_else(|| {
+    let rec = ds.graph.node(snapped_id).ok_or_else(|| {
         ApiError::Internal("Snapped node missing from CSR vertex table".to_string())
     })?;
 
@@ -351,19 +398,19 @@ fn resolve_single_endpoint(
     })
 }
 
-fn nodes_to_lon_lat(state: &AppState, nodes: &[NodeId]) -> Vec<[f64; 2]> {
+fn nodes_to_lon_lat(ds: &ActiveDataset, nodes: &[NodeId]) -> Vec<[f64; 2]> {
     nodes
         .iter()
-        .filter_map(|&id| state.graph.node(id).map(|n| [n.coord.lon, n.coord.lat]))
+        .filter_map(|&id| ds.graph.node(id).map(|n| [n.coord.lon, n.coord.lat]))
         .collect()
 }
 
 fn build_geojson_feature(
-    state: &AppState,
+    ds: &ActiveDataset,
     result: &RouteResult,
     profile_name: &str,
 ) -> serde_json::Value {
-    let coordinates = nodes_to_lon_lat(state, &result.path_nodes);
+    let coordinates = nodes_to_lon_lat(ds, &result.path_nodes);
     json!({
         "type": "Feature",
         "properties": {

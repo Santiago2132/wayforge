@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Compass, Maximize2, Minus, Plus } from "lucide-react";
-import type { BoundingBox, Coord, PreviewEdge } from "../types";
+import type { BoundingBox, Coord, PreviewEdge, ThemeMode } from "../types";
 
 interface RoadCanvasProps {
   bbox: BoundingBox | null;
@@ -13,6 +13,7 @@ interface RoadCanvasProps {
   showTrafficOverlay: boolean;
   wavefrontProgress: number;
   clickTargetMode: "start" | "end";
+  theme: ThemeMode;
   onMapClick: (coord: Coord) => void;
 }
 
@@ -22,14 +23,73 @@ interface ViewTransform {
   zoom: number;
 }
 
-const ROAD_COLORS: Record<string, { stroke: string; width: number; alpha: number }> = {
-  motorway: { stroke: "#f59e0b", width: 2.1, alpha: 0.78 },
-  trunk: { stroke: "#fb923c", width: 1.75, alpha: 0.72 },
-  primary: { stroke: "#38bdf8", width: 1.35, alpha: 0.56 },
-  secondary: { stroke: "#475569", width: 1.05, alpha: 0.52 },
-  tertiary: { stroke: "#334155", width: 0.85, alpha: 0.45 },
-  residential: { stroke: "#1e293b", width: 0.68, alpha: 0.58 },
-  service: { stroke: "#172033", width: 0.55, alpha: 0.45 },
+interface CanvasPalette {
+  bg: string;
+  grid: string;
+  roads: Record<string, { stroke: string; width: number; alpha: number }>;
+  trafficModerate: string;
+  trafficHeavy: string;
+  exploredBuckets: [string, string, string, string];
+  routeHalo: string;
+  routeCore: string;
+  startFill: string;
+  endFill: string;
+  pinStroke: string;
+}
+
+const PALETTES: Record<ThemeMode, CanvasPalette> = {
+  light: {
+    bg: "#efede5",
+    grid: "rgba(138, 134, 123, 0.16)",
+    roads: {
+      motorway: { stroke: "#0f766e", width: 2.1, alpha: 0.72 },
+      trunk: { stroke: "#14b8a6", width: 1.7, alpha: 0.65 },
+      primary: { stroke: "#6b7280", width: 1.3, alpha: 0.62 },
+      secondary: { stroke: "#8a867b", width: 1.0, alpha: 0.55 },
+      tertiary: { stroke: "#a8a397", width: 0.85, alpha: 0.52 },
+      residential: { stroke: "#c4bfb2", width: 0.68, alpha: 0.68 },
+      service: { stroke: "#d4d0c5", width: 0.55, alpha: 0.58 },
+    },
+    trafficModerate: "#c97a2b",
+    trafficHeavy: "#c2414b",
+    exploredBuckets: [
+      "rgba(13, 148, 136, 0.24)",
+      "rgba(20, 184, 166, 0.34)",
+      "rgba(6, 182, 212, 0.44)",
+      "rgba(15, 118, 110, 0.58)",
+    ],
+    routeHalo: "rgba(13, 148, 136, 0.25)",
+    routeCore: "#0d9488",
+    startFill: "#0f8a6c",
+    endFill: "#c2414b",
+    pinStroke: "#faf9f5",
+  },
+  dark: {
+    bg: "#161513",
+    grid: "rgba(164, 160, 149, 0.08)",
+    roads: {
+      motorway: { stroke: "#2dd4bf", width: 2.0, alpha: 0.62 },
+      trunk: { stroke: "#14b8a6", width: 1.65, alpha: 0.54 },
+      primary: { stroke: "#6e6a61", width: 1.3, alpha: 0.68 },
+      secondary: { stroke: "#524f47", width: 1.0, alpha: 0.62 },
+      tertiary: { stroke: "#3f3d37", width: 0.85, alpha: 0.58 },
+      residential: { stroke: "#2d2b27", width: 0.68, alpha: 0.72 },
+      service: { stroke: "#252320", width: 0.55, alpha: 0.6 },
+    },
+    trafficModerate: "#e09f5a",
+    trafficHeavy: "#e56b73",
+    exploredBuckets: [
+      "rgba(20, 184, 166, 0.28)",
+      "rgba(45, 212, 191, 0.38)",
+      "rgba(34, 211, 238, 0.52)",
+      "rgba(94, 234, 212, 0.72)",
+    ],
+    routeHalo: "rgba(45, 212, 191, 0.26)",
+    routeCore: "#2dd4bf",
+    startFill: "#34d399",
+    endFill: "#e56b73",
+    pinStroke: "#1a1917",
+  },
 };
 
 function haversineMeters(a: Coord, b: Coord): number {
@@ -55,6 +115,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
   showTrafficOverlay,
   wavefrontProgress,
   clickTargetMode,
+  theme,
   onMapClick,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -67,14 +128,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     px: 80,
   });
 
-  const dragRef = useRef<{
-    active: boolean;
-    moved: boolean;
-    startX: number;
-    startY: number;
-    origCenterLon: number;
-    origCenterLat: number;
-  }>({
+  const dragRef = useRef({
     active: false,
     moved: false,
     startX: 0,
@@ -92,11 +146,12 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     });
   }, [bbox]);
 
+  // Reset camera whenever the active region's bounding box changes
   useEffect(() => {
-    if (bbox && !view) {
+    if (bbox) {
       resetView();
     }
-  }, [bbox, view, resetView]);
+  }, [bbox, resetView]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -159,6 +214,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     const proj = getProjection();
     if (!canvas || !proj) return;
 
+    const palette = PALETTES[theme];
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.floor(size.width * dpr);
     canvas.height = Math.floor(size.height * dpr);
@@ -169,11 +225,11 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Obsidian Background & subtle engineering grid
-    ctx.fillStyle = "#060a12";
+    // 1. Matte Background & subtle grid
+    ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, size.width, size.height);
 
-    ctx.strokeStyle = "rgba(30, 41, 59, 0.25)";
+    ctx.strokeStyle = palette.grid;
     ctx.lineWidth = 1;
     const gridSpacing = 64;
     ctx.beginPath();
@@ -187,7 +243,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     }
     ctx.stroke();
 
-    // 2. Road Network Edges grouped by tier for fast batched rendering
+    // 2. Road Network Edges grouped by tier
     const zoomWidthScale = Math.min(2.2, Math.max(0.75, Math.sqrt(view?.zoom ?? 1)));
     const tiers = ["service", "residential", "tertiary", "secondary", "primary", "trunk", "motorway"];
     const byTier = new Map<string, PreviewEdge[]>();
@@ -201,7 +257,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     for (const tier of tiers) {
       const list = byTier.get(tier)!;
       if (list.length === 0) continue;
-      const style = ROAD_COLORS[tier] ?? ROAD_COLORS.residential;
+      const style = palette.roads[tier] ?? palette.roads.residential;
 
       if (!showTrafficOverlay) {
         ctx.strokeStyle = style.stroke;
@@ -216,7 +272,6 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
         }
         ctx.stroke();
       } else {
-        // Split congested vs free-flow segments when Traffic Heatmap is active
         const normal: PreviewEdge[] = [];
         const moderate: PreviewEdge[] = [];
         const heavy: PreviewEdge[] = [];
@@ -241,9 +296,9 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
           ctx.stroke();
         };
 
-        drawBatch(normal, style.stroke, style.alpha * 0.75, 1.0);
-        drawBatch(moderate, "#f59e0b", 0.85, 1.3);
-        drawBatch(heavy, "#f43f5e", 0.92, 1.55);
+        drawBatch(normal, style.stroke, style.alpha * 0.72, 1.0);
+        drawBatch(moderate, palette.trafficModerate, 0.85, 1.3);
+        drawBatch(heavy, palette.trafficHeavy, 0.92, 1.55);
       }
     }
     ctx.globalAlpha = 1;
@@ -256,12 +311,11 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       );
       const radius = Math.max(1.5, Math.min(3.3, 1.9 * Math.sqrt(view?.zoom ?? 1)));
 
-      // Draw in 4 color gradient buckets to preserve visitation order without per-point fillStyle switches
       const buckets = [
-        { color: "rgba(99, 102, 241, 0.55)", start: 0, end: Math.floor(limit * 0.35) },
-        { color: "rgba(56, 189, 248, 0.65)", start: Math.floor(limit * 0.35), end: Math.floor(limit * 0.7) },
-        { color: "rgba(34, 211, 238, 0.80)", start: Math.floor(limit * 0.7), end: Math.floor(limit * 0.94) },
-        { color: "rgba(167, 139, 250, 0.95)", start: Math.floor(limit * 0.94), end: limit },
+        { color: palette.exploredBuckets[0], start: 0, end: Math.floor(limit * 0.35) },
+        { color: palette.exploredBuckets[1], start: Math.floor(limit * 0.35), end: Math.floor(limit * 0.7) },
+        { color: palette.exploredBuckets[2], start: Math.floor(limit * 0.7), end: Math.floor(limit * 0.94) },
+        { color: palette.exploredBuckets[3], start: Math.floor(limit * 0.94), end: limit },
       ];
 
       for (const b of buckets) {
@@ -278,13 +332,12 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       }
     }
 
-    // 4. Optimal Route Polyline (Glowing Halo + Crisp Core)
+    // 4. Optimal Route Polyline (Aquamarine Halo + Crisp Core)
     if (routeCoords.length >= 2) {
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
 
-      // Outer ambient glow
-      ctx.strokeStyle = "rgba(34, 211, 238, 0.28)";
+      ctx.strokeStyle = palette.routeHalo;
       ctx.lineWidth = 9 * Math.min(1.6, zoomWidthScale);
       ctx.beginPath();
       for (let i = 0; i < routeCoords.length; i++) {
@@ -294,8 +347,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       }
       ctx.stroke();
 
-      // Inner vibrant cyan-emerald core
-      ctx.strokeStyle = "#22d3ee";
+      ctx.strokeStyle = palette.routeCore;
       ctx.lineWidth = 3.2 * Math.min(1.5, zoomWidthScale);
       ctx.beginPath();
       for (let i = 0; i < routeCoords.length; i++) {
@@ -304,40 +356,28 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
         else ctx.lineTo(x, y);
       }
       ctx.stroke();
-
-      // Highlight core center line
-      ctx.strokeStyle = "#ecfeff";
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
     }
 
-    // 5. Origin (A) & Destination (B) Pins
-    const drawPin = (coord: Coord | null, label: string, color: string, ring: string) => {
-      if (!coord) return;
+    // 5. Start & End Markers
+    const drawPin = (coord: Coord, fill: string, label: string) => {
       const [x, y] = proj.toScreen(coord.lon, coord.lat);
-
-      ctx.fillStyle = ring;
       ctx.beginPath();
-      ctx.arc(x, y, 13, 0, Math.PI * 2);
+      ctx.arc(x, y, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
       ctx.fill();
-
-      ctx.fillStyle = color;
-      ctx.strokeStyle = "#060a12";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(x, y, 8, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = palette.pinStroke;
       ctx.stroke();
 
-      ctx.fillStyle = "#060a12";
-      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.font = "600 10px Inter, sans-serif";
+      ctx.fillStyle = palette.pinStroke;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(label, x, y + 0.5);
     };
 
-    drawPin(startCoord, "A", "#10b981", "rgba(16, 185, 129, 0.25)");
-    drawPin(endCoord, "B", "#f43f5e", "rgba(244, 63, 94, 0.25)");
+    if (startCoord) drawPin(startCoord, palette.startFill, "A");
+    if (endCoord) drawPin(endCoord, palette.endFill, "B");
 
     ctx.restore();
   }, [
@@ -351,32 +391,21 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     wavefrontProgress,
     size,
     view,
+    theme,
     getProjection,
   ]);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const proj = getProjection();
-    if (!proj || !view) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const before = proj.toGeo(mx, my);
-
+    if (!view) return;
     const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-    const nextZoom = Math.min(18, Math.max(0.65, view.zoom * factor));
-    const ratio = view.zoom / nextZoom;
-
-    setView({
-      centerLon: before.lon - (before.lon - view.centerLon) * ratio,
-      centerLat: before.lat - (before.lat - view.centerLat) * ratio,
-      zoom: nextZoom,
-    });
+    setView((prev) =>
+      prev ? { ...prev, zoom: Math.max(0.45, Math.min(18, prev.zoom * factor)) } : prev,
+    );
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!view) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
       active: true,
       moved: false,
@@ -387,105 +416,120 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     };
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const proj = getProjection();
+    if (!canvas || !proj) return;
+
+    const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const proj = getProjection();
-    if (proj) {
-      setHoverCoord(proj.toGeo(mx, my));
-    }
+    setHoverCoord(proj.toGeo(mx, my));
 
-    if (!dragRef.current.active || !proj || !view) return;
+    if (!dragRef.current.active || !view) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
     if (Math.hypot(dx, dy) > 4) {
       dragRef.current.moved = true;
     }
     if (dragRef.current.moved) {
-      const dLon = dx / (proj.cosLat * proj.scale);
+      const dLon = -dx / (proj.cosLat * proj.scale);
       const dLat = dy / proj.scale;
       setView({
         ...view,
-        centerLon: dragRef.current.origCenterLon - dLon,
+        centerLon: dragRef.current.origCenterLon + dLon,
         centerLat: dragRef.current.origCenterLat + dLat,
       });
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const wasMoved = dragRef.current.moved;
     dragRef.current.active = false;
+    dragRef.current.moved = false;
+
     if (!wasMoved) {
+      const canvas = canvasRef.current;
       const proj = getProjection();
-      if (proj) {
-        const rect = e.currentTarget.getBoundingClientRect();
-        const geo = proj.toGeo(e.clientX - rect.left, e.clientY - rect.top);
-        onMapClick(geo);
-      }
+      if (!canvas || !proj) return;
+      const rect = canvas.getBoundingClientRect();
+      const coord = proj.toGeo(e.clientX - rect.left, e.clientY - rect.top);
+      onMapClick(coord);
     }
   };
 
-  const zoomStep = (mul: number) => {
-    if (!view) return;
-    setView({
-      ...view,
-      zoom: Math.min(18, Math.max(0.65, view.zoom * mul)),
-    });
+  const handleMouseLeave = () => {
+    dragRef.current.active = false;
+    setHoverCoord(null);
   };
 
   return (
-    <div ref={containerRef} className="canvas-stage">
+    <div ref={containerRef} className="road-canvas-container">
       <canvas
         ref={canvasRef}
         className="road-canvas"
         onWheel={handleWheel}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={() => setHoverCoord(null)}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseLeave}
       />
 
-      {/* Top-Left Map Mode Pill */}
-      <div className="canvas-hud-top-left">
-        <span className={`mode-badge ${clickTargetMode === "start" ? "mode-start" : "mode-end"}`}>
-          <Compass size={13} />
-          Click map to place {clickTargetMode === "start" ? "Origin (A)" : "Destination (B)"}
-        </span>
+      {/* Top Floating HUD */}
+      <div className="canvas-hud-top">
+        <div className="hud-pill">
+          <span className={`mode-dot ${clickTargetMode}`} />
+          <span>
+            Clic en el mapa para fijar{" "}
+            <strong>{clickTargetMode === "start" ? "Origen (A)" : "Destino (B)"}</strong>
+          </span>
+        </div>
+
+        <div className="canvas-controls">
+          <button
+            type="button"
+            className="canvas-ctrl-btn"
+            title="Acercar"
+            onClick={() =>
+              setView((v) => (v ? { ...v, zoom: Math.min(18, v.zoom * 1.35) } : v))
+            }
+          >
+            <Plus size={15} />
+          </button>
+          <button
+            type="button"
+            className="canvas-ctrl-btn"
+            title="Alejar"
+            onClick={() =>
+              setView((v) => (v ? { ...v, zoom: Math.max(0.45, v.zoom / 1.35) } : v))
+            }
+          >
+            <Minus size={15} />
+          </button>
+          <button
+            type="button"
+            className="canvas-ctrl-btn"
+            title="Centrar vista"
+            onClick={resetView}
+          >
+            <Maximize2 size={14} />
+          </button>
+        </div>
       </div>
 
-      {/* Top-Right Zoom Controls */}
-      <div className="canvas-controls">
-        <button type="button" onClick={() => zoomStep(1.3)} title="Zoom in">
-          <Plus size={15} />
-        </button>
-        <button type="button" onClick={() => zoomStep(1 / 1.3)} title="Zoom out">
-          <Minus size={15} />
-        </button>
-        <button type="button" onClick={resetView} title="Fit network">
-          <Maximize2 size={14} />
-        </button>
-      </div>
-
-      {/* Bottom-Left Metric Scale & Legend */}
-      <div className="canvas-hud-bottom-left">
-        <div className="scale-bar">
-          <div className="scale-line" style={{ width: `${scaleInfo.px}px` }} />
+      {/* Bottom Floating HUD */}
+      <div className="canvas-hud-bottom">
+        <div className="scale-bar-box mono">
+          <div className="scale-line" style={{ width: scaleInfo.px }} />
           <span>{scaleInfo.label}</span>
         </div>
-        <div className="legend-row">
-          <span className="legend-dot dot-motorway" /> Motorway
-          <span className="legend-dot dot-primary" /> Primary
-          <span className="legend-dot dot-explored" /> Explored
-          <span className="legend-dot dot-route" /> Optimal Path
-        </div>
-      </div>
 
-      {/* Bottom-Right Live Coordinate Readout */}
-      <div className="canvas-hud-bottom-right">
-        {hoverCoord
-          ? `${hoverCoord.lat.toFixed(5)}°, ${hoverCoord.lon.toFixed(5)}°`
-          : "Drag to pan · Scroll to zoom"}
+        <div className="coord-readout mono">
+          <Compass size={12} style={{ display: "inline", marginRight: 6, verticalAlign: -2 }} />
+          {hoverCoord
+            ? `${hoverCoord.lat.toFixed(5)}, ${hoverCoord.lon.toFixed(5)}`
+            : "Mueve el cursor sobre el mapa"}
+        </div>
       </div>
     </div>
   );

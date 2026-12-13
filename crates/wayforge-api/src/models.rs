@@ -15,8 +15,11 @@ pub struct AlgorithmDescriptor {
     pub name: &'static str,
 }
 
+use crate::state::RegionDescriptor;
+
 #[derive(Debug, Serialize)]
 pub struct StatsResponse {
+    pub active_region_id: String,
     pub nodes: usize,
     pub edges: usize,
     pub estimated_memory_bytes: usize,
@@ -29,6 +32,17 @@ pub struct StatsResponse {
     pub active_algorithms: Vec<AlgorithmDescriptor>,
     pub cost_profiles: Vec<&'static str>,
     pub presets: Vec<PresetRoute>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RegionsResponse {
+    pub active_region_id: String,
+    pub regions: Vec<RegionDescriptor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SelectRegionRequest {
+    pub region_id: String,
 }
 
 #[derive(Debug, Deserialize)]

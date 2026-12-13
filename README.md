@@ -1,6 +1,12 @@
-# Wayforge
+<p align="center">
+  <img src="./assets/wayforge-icon.svg" alt="Wayforge Icon" width="112" height="112" />
+</p>
 
-**High-performance geospatial graph & routing engine written in Rust, featuring A\*, Bidirectional Dijkstra, streaming OpenStreetMap ingestion, Criterion benchmarks, and an interactive web visualizer.**
+<h1 align="center">Wayforge</h1>
+
+<p align="center">
+  <strong>High-performance geospatial graph &amp; routing engine written in Rust, featuring A*, Bidirectional Dijkstra, multi-country city switching (including Colombia), streaming OpenStreetMap ingestion, Criterion benchmarks, and a warm-matte light/dark interactive web visualizer.</strong>
+</p>
 
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![Axum](https://img.shields.io/badge/Axum-0.8-22d3ee)](https://github.com/tokio-rs/axum)

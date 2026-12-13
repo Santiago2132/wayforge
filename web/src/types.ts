@@ -2,6 +2,8 @@ export type AlgorithmId = "dijkstra" | "astar" | "bidirectional";
 
 export type ProfileId = "fastest_time" | "shortest_distance" | "simulated_traffic";
 
+export type ThemeMode = "light" | "dark";
+
 export interface Coord {
   lat: number;
   lon: number;
@@ -12,6 +14,21 @@ export interface BoundingBox {
   min_lon: number;
   max_lat: number;
   max_lon: number;
+}
+
+export interface RegionDescriptor {
+  id: string;
+  country_code: string;
+  country_name: string;
+  city_name: string;
+  subtitle: string;
+  center: Coord;
+  grid_size: number;
+}
+
+export interface RegionsResponse {
+  active_region_id: string;
+  regions: RegionDescriptor[];
 }
 
 export interface PresetRoute {
@@ -30,6 +47,7 @@ export interface AlgorithmDescriptor {
 }
 
 export interface StatsResponse {
+  active_region_id: string;
   nodes: number;
   edges: number;
   estimated_memory_bytes: number;
