@@ -92,7 +92,8 @@ async fn select_region(
     Json(req): Json<SelectRegionRequest>,
 ) -> Result<Json<StatsResponse>, ApiError> {
     state
-        .select_region(&req.region_id)
+        .select_region_async(&req.region_id)
+        .await
         .map_err(ApiError::BadRequest)?;
     let ds = state
         .dataset

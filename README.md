@@ -5,13 +5,26 @@
 <h1 align="center">Wayforge</h1>
 
 <p align="center">
-  <strong>High-performance geospatial graph &amp; routing engine written in Rust, featuring A*, Bidirectional Dijkstra, multi-country city switching (including Colombia), streaming OpenStreetMap ingestion, Criterion benchmarks, and a warm-matte light/dark interactive web visualizer.</strong>
+  <strong>High-performance geospatial graph &amp; routing engine written in Rust, featuring A*, Bidirectional Dijkstra, real OpenStreetMap streets across 8 countries (featuring Colombia), Criterion benchmarks, and a warm-matte light/dark interactive web visualizer.</strong>
 </p>
 
-[![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange?logo=rust)](https://www.rust-lang.org/)
-[![Axum](https://img.shields.io/badge/Axum-0.8-22d3ee)](https://github.com/tokio-rs/axum)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6?logo=typescript)](https://www.typescriptlang.org/)
-[![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-10b981)](./LICENSE-MIT)
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88%2B-0d9488?logo=rust&logoColor=white" alt="Rust" /></a>
+  <a href="https://github.com/tokio-rs/axum"><img src="https://img.shields.io/badge/Axum-0.8-14b8a6" alt="Axum" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.7-0f766e?logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="https://www.openstreetmap.org/"><img src="https://img.shields.io/badge/OpenStreetMap-Real%20Streets-2dd4bf?logo=openstreetmap&logoColor=1a1917" alt="OpenStreetMap" /></a>
+  <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-0f8a6c" alt="License" /></a>
+</p>
+
+---
+
+## Interactive Experience & Highlights
+
+- **Real OpenStreetMap Streets (1:1 Map Alignment)**: Automatically fetches real drivable roads (`motorway` through `residential`, `oneway` rules, roundabouts, and `maxspeed`) via Overpass API with in-memory caching and Tarjan SCC extraction—so every route follows real city streets, curves, and intersections (with instant synthetic fallback offline).
+- **Multi-Country & City Selector (Colombia Featured)**: Hot-swap between live metropolitan road graphs directly from the UI:
+  - **Colombia**: Medellín, Bogotá, Cali, Cartagena
+  - **International**: New York (US), Madrid (ES), Ciudad de México (MX), São Paulo (BR), París (FR), Londres (GB), Tokio (JP)
+- **Warm-Matte Light & Dark Design System**: Editorial light (`#F5F4EF` parchment) and dark (`#1A1917` charcoal) themes accented in matte aquamarine/cyan (`#0D9488` / `#2DD4BF`), paired with a zero-API-key Web Mercator OpenStreetMap basemap, A → B directional chevrons, wavefront replay, and full desktop/tablet/mobile responsiveness.
 
 ---
 
@@ -32,11 +45,11 @@ General-purpose graph libraries rely on pointer-heavy adjacency lists (`Vec<Vec<
 
 ```mermaid
 flowchart LR
-    OSM[".osm.pbf / Quickstart Metro"] --> Ingest["wayforge-core::ingest\n(Two-pass PBF + Tarjan SCC)"]
+    OSM["Overpass Real OSM / .osm.pbf"] --> Ingest["wayforge-core::ingest + overpass\n(Real Streets + Tarjan SCC)"]
     Ingest --> CSR["CsrGraph\nForward + Reverse CSR + SpatialGrid"]
     CSR --> Core["wayforge-core::algo\nDijkstra | A* | Bidirectional + SearchWorkspace"]
-    Core --> API["wayforge-api (Axum + Tokio)\n/health /api/stats /api/graph/preview /api/route /api/compare"]
-    API -->|JSON + GeoJSON| Web["web/ (React + TypeScript + Vite)\nHigh-DPI Canvas Cockpit & Wavefront Replay"]
+    Core --> API["wayforge-api (Axum + Tokio)\n/api/regions /api/stats /api/route /api/compare"]
+    API -->|JSON + GeoJSON| Web["web/ (React + TypeScript + Vite)\nWarm-Matte OSM Basemap, A→B Chevrons & Wavefront"]
 ```
 
 ### Double-Ended CSR Memory Layout
@@ -58,9 +71,10 @@ wayforge/
 │   │   ├── benches/          # Criterion micro-benchmarks (graph_construction, routing_metro_5k, routing_metro_25k)
 │   │   ├── examples/         # bench_metrics (deterministic search-space & RAM footprint reporter)
 │   │   └── tests/            # 250-pair optimality equivalence suite & real binary .osm.pbf protobuf+zlib tests
-│   └── wayforge-api/         # Axum 0.8 REST API server, clap CLI/env config, structured JSON errors, CORS
+│   └── wayforge-api/         # Axum 0.8 REST API, Overpass real-OSM loader + cache, multi-country regions
 │       └── tests/            # End-to-end HTTP integration tests via tower::ServiceExt::oneshot
-├── web/                      # Dark-mode React + TypeScript + Vite geospatial canvas cockpit
+├── assets/                   # Vector app icon (wayforge-icon.svg)
+├── web/                      # Warm-matte light/dark React + TypeScript + Vite OSM routing cockpit
 ├── scripts/                  # One-command full-stack launchers (dev.sh / dev.ps1)
 ├── Makefile                  # Unified developer targets (dev, build, test, bench, lint, fmt)
 └── AGENTS.md                 # Engineering invariants, Git Flow conventions, and dev commands

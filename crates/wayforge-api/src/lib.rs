@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod models;
+pub mod overpass;
 pub mod routes;
 pub mod state;
 

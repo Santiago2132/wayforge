@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use wayforge_api::overpass::fetch_osm_region_graph;
+use wayforge_api::state::built_in_regions;
 use wayforge_api::{build_router, AppState};
 use wayforge_core::{
     generate_urban_network, load_osm_pbf_from_path, OsmIngestOptions, UrbanConfig,
@@ -48,8 +50,22 @@ async fn main() {
                 .expect("Failed to ingest .osm.pbf file")
         }
         None => {
-            tracing::info!("Booting Quickstart Mode synthetic metropolitan road network...");
-            generate_urban_network(&UrbanConfig::quickstart_metro())
+            let default_region = built_in_regions().remove(0);
+            tracing::info!(
+                city = %default_region.city_name,
+                country = %default_region.country_name,
+                "Fetching real OpenStreetMap road network via Overpass..."
+            );
+            match fetch_osm_region_graph(&default_region).await {
+                Ok(osm_data) => osm_data,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Overpass unavailable at startup; booting Quickstart synthetic network"
+                    );
+                    generate_urban_network(&UrbanConfig::quickstart_metro())
+                }
+            }
         }
     };
 

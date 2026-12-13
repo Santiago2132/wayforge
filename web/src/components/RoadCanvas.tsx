@@ -20,12 +20,14 @@ interface RoadCanvasProps {
 interface ViewTransform {
   centerLon: number;
   centerLat: number;
+  /** Standard Web Mercator continuous zoom level (e.g. 11.5 .. 17.5) */
   zoom: number;
 }
 
 interface CanvasPalette {
   bg: string;
-  grid: string;
+  tileFilter: string;
+  tileOverlay: string;
   roads: Record<string, { stroke: string; width: number; alpha: number }>;
   trafficModerate: string;
   trafficHeavy: string;
@@ -40,25 +42,27 @@ interface CanvasPalette {
 const PALETTES: Record<ThemeMode, CanvasPalette> = {
   light: {
     bg: "#efede5",
-    grid: "rgba(138, 134, 123, 0.16)",
+    // Warm matte tint over OpenStreetMap tiles (Google Maps-style streets, parks & labels)
+    tileFilter: "sepia(14%) saturate(82%) contrast(96%) brightness(102%)",
+    tileOverlay: "rgba(245, 244, 239, 0.14)",
     roads: {
-      motorway: { stroke: "#0f766e", width: 2.1, alpha: 0.72 },
-      trunk: { stroke: "#14b8a6", width: 1.7, alpha: 0.65 },
-      primary: { stroke: "#6b7280", width: 1.3, alpha: 0.62 },
-      secondary: { stroke: "#8a867b", width: 1.0, alpha: 0.55 },
-      tertiary: { stroke: "#a8a397", width: 0.85, alpha: 0.52 },
-      residential: { stroke: "#c4bfb2", width: 0.68, alpha: 0.68 },
-      service: { stroke: "#d4d0c5", width: 0.55, alpha: 0.58 },
+      motorway: { stroke: "#0f766e", width: 1.9, alpha: 0.42 },
+      trunk: { stroke: "#14b8a6", width: 1.5, alpha: 0.36 },
+      primary: { stroke: "#4b5563", width: 1.15, alpha: 0.25 },
+      secondary: { stroke: "#6b7280", width: 0.9, alpha: 0.18 },
+      tertiary: { stroke: "#9ca3af", width: 0.7, alpha: 0.14 },
+      residential: { stroke: "#9ca3af", width: 0.55, alpha: 0.1 },
+      service: { stroke: "#9ca3af", width: 0.45, alpha: 0.08 },
     },
     trafficModerate: "#c97a2b",
     trafficHeavy: "#c2414b",
     exploredBuckets: [
-      "rgba(13, 148, 136, 0.24)",
-      "rgba(20, 184, 166, 0.34)",
-      "rgba(6, 182, 212, 0.44)",
-      "rgba(15, 118, 110, 0.58)",
+      "rgba(13, 148, 136, 0.26)",
+      "rgba(20, 184, 166, 0.38)",
+      "rgba(6, 182, 212, 0.50)",
+      "rgba(15, 118, 110, 0.65)",
     ],
-    routeHalo: "rgba(13, 148, 136, 0.25)",
+    routeHalo: "rgba(13, 148, 136, 0.30)",
     routeCore: "#0d9488",
     startFill: "#0f8a6c",
     endFill: "#c2414b",
@@ -66,31 +70,63 @@ const PALETTES: Record<ThemeMode, CanvasPalette> = {
   },
   dark: {
     bg: "#161513",
-    grid: "rgba(164, 160, 149, 0.08)",
+    // Warm matte charcoal dark-mode transform over OpenStreetMap tiles (no API key needed)
+    tileFilter: "invert(92%) hue-rotate(180deg) brightness(92%) contrast(88%) sepia(14%)",
+    tileOverlay: "rgba(26, 25, 23, 0.18)",
     roads: {
-      motorway: { stroke: "#2dd4bf", width: 2.0, alpha: 0.62 },
-      trunk: { stroke: "#14b8a6", width: 1.65, alpha: 0.54 },
-      primary: { stroke: "#6e6a61", width: 1.3, alpha: 0.68 },
-      secondary: { stroke: "#524f47", width: 1.0, alpha: 0.62 },
-      tertiary: { stroke: "#3f3d37", width: 0.85, alpha: 0.58 },
-      residential: { stroke: "#2d2b27", width: 0.68, alpha: 0.72 },
-      service: { stroke: "#252320", width: 0.55, alpha: 0.6 },
+      motorway: { stroke: "#2dd4bf", width: 1.8, alpha: 0.42 },
+      trunk: { stroke: "#14b8a6", width: 1.4, alpha: 0.32 },
+      primary: { stroke: "#8a867b", width: 1.1, alpha: 0.24 },
+      secondary: { stroke: "#6e6a61", width: 0.85, alpha: 0.18 },
+      tertiary: { stroke: "#524f47", width: 0.7, alpha: 0.14 },
+      residential: { stroke: "#46433c", width: 0.55, alpha: 0.11 },
+      service: { stroke: "#36342f", width: 0.45, alpha: 0.08 },
     },
     trafficModerate: "#e09f5a",
     trafficHeavy: "#e56b73",
     exploredBuckets: [
-      "rgba(20, 184, 166, 0.28)",
-      "rgba(45, 212, 191, 0.38)",
-      "rgba(34, 211, 238, 0.52)",
-      "rgba(94, 234, 212, 0.72)",
+      "rgba(20, 184, 166, 0.30)",
+      "rgba(45, 212, 191, 0.42)",
+      "rgba(34, 211, 238, 0.56)",
+      "rgba(94, 234, 212, 0.76)",
     ],
-    routeHalo: "rgba(45, 212, 191, 0.26)",
+    routeHalo: "rgba(45, 212, 191, 0.30)",
     routeCore: "#2dd4bf",
     startFill: "#34d399",
     endFill: "#e56b73",
     pinStroke: "#1a1917",
   },
 };
+
+const TILE_SIZE = 256;
+const MAX_MERCATOR_LAT = 85.05112878;
+
+function clampLat(lat: number): number {
+  return Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lat));
+}
+
+function lonToWorldX(lon: number, zoom: number): number {
+  return ((lon + 180) / 360) * TILE_SIZE * Math.pow(2, zoom);
+}
+
+function latToWorldY(lat: number, zoom: number): number {
+  const sinLat = Math.sin((clampLat(lat) * Math.PI) / 180);
+  const y = 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI);
+  return y * TILE_SIZE * Math.pow(2, zoom);
+}
+
+function worldXToLon(wx: number, zoom: number): number {
+  return (wx / (TILE_SIZE * Math.pow(2, zoom))) * 360 - 180;
+}
+
+function worldYToLat(wy: number, zoom: number): number {
+  const n = Math.PI - (2 * Math.PI * wy) / (TILE_SIZE * Math.pow(2, zoom));
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
+function tileUrl(_theme: ThemeMode, z: number, x: number, y: number): string {
+  return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+}
 
 function haversineMeters(a: Coord, b: Coord): number {
   const R = 6371008.8;
@@ -120,6 +156,9 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const tileCacheRef = useRef<Map<string, HTMLImageElement | "loading" | "error">>(new Map());
+  const [tileTick, setTileTick] = useState(0);
+
   const [size, setSize] = useState({ width: 960, height: 640 });
   const [view, setView] = useState<ViewTransform | null>(null);
   const [hoverCoord, setHoverCoord] = useState<Coord | null>(null);
@@ -133,25 +172,42 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     moved: false,
     startX: 0,
     startY: 0,
-    origCenterLon: 0,
-    origCenterLat: 0,
+    origCenterWorldX: 0,
+    origCenterWorldY: 0,
   });
+
+  const computeFitZoom = useCallback(
+    (box: BoundingBox, w: number, h: number): number => {
+      const spanX0 = Math.max(1e-6, Math.abs(lonToWorldX(box.max_lon, 0) - lonToWorldX(box.min_lon, 0)));
+      const spanY0 = Math.max(1e-6, Math.abs(latToWorldY(box.min_lat, 0) - latToWorldY(box.max_lat, 0)));
+      const pad = 0.84;
+      const zx = Math.log2((w * pad) / spanX0);
+      const zy = Math.log2((h * pad) / spanY0);
+      return Math.max(10, Math.min(16.5, Math.min(zx, zy)));
+    },
+    [],
+  );
 
   const resetView = useCallback(() => {
     if (!bbox) return;
     setView({
       centerLon: 0.5 * (bbox.min_lon + bbox.max_lon),
       centerLat: 0.5 * (bbox.min_lat + bbox.max_lat),
-      zoom: 1.0,
+      zoom: computeFitZoom(bbox, size.width, size.height),
     });
-  }, [bbox]);
+  }, [bbox, computeFitZoom, size.width, size.height]);
 
   // Reset camera whenever the active region's bounding box changes
   useEffect(() => {
     if (bbox) {
-      resetView();
+      setView({
+        centerLon: 0.5 * (bbox.min_lon + bbox.max_lon),
+        centerLat: 0.5 * (bbox.min_lat + bbox.max_lat),
+        zoom: computeFitZoom(bbox, size.width, size.height),
+      });
     }
-  }, [bbox, resetView]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bbox?.min_lat, bbox?.min_lon, bbox?.max_lat, bbox?.max_lon]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -168,28 +224,27 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
   }, []);
 
   const getProjection = useCallback(() => {
-    if (!bbox || !view) return null;
-    const cosLat = Math.max(0.2, Math.cos((view.centerLat * Math.PI) / 180));
-    const spanLon = Math.max(1e-5, (bbox.max_lon - bbox.min_lon) * cosLat);
-    const spanLat = Math.max(1e-5, bbox.max_lat - bbox.min_lat);
-    const pad = 0.88;
-    const baseScale = Math.min((size.width * pad) / spanLon, (size.height * pad) / spanLat);
-    const scale = baseScale * view.zoom;
+    if (!view) return null;
+    const centerWX = lonToWorldX(view.centerLon, view.zoom);
+    const centerWY = latToWorldY(view.centerLat, view.zoom);
 
     const toScreen = (lon: number, lat: number): [number, number] => {
-      const x = size.width * 0.5 + (lon - view.centerLon) * cosLat * scale;
-      const y = size.height * 0.5 - (lat - view.centerLat) * scale;
+      const x = size.width * 0.5 + (lonToWorldX(lon, view.zoom) - centerWX);
+      const y = size.height * 0.5 + (latToWorldY(lat, view.zoom) - centerWY);
       return [x, y];
     };
 
     const toGeo = (x: number, y: number): Coord => {
-      const lon = view.centerLon + (x - size.width * 0.5) / (cosLat * scale);
-      const lat = view.centerLat - (y - size.height * 0.5) / scale;
-      return { lat, lon };
+      const wx = centerWX + (x - size.width * 0.5);
+      const wy = centerWY + (y - size.height * 0.5);
+      return {
+        lat: worldYToLat(wy, view.zoom),
+        lon: worldXToLon(wx, view.zoom),
+      };
     };
 
-    return { cosLat, scale, toScreen, toGeo };
-  }, [bbox, view, size]);
+    return { centerWX, centerWY, zoom: view.zoom, toScreen, toGeo };
+  }, [view, size]);
 
   useEffect(() => {
     const proj = getProjection();
@@ -197,7 +252,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     const p1 = proj.toGeo(size.width * 0.5, size.height * 0.5);
     const p2 = proj.toGeo(size.width * 0.5 + 100, size.height * 0.5);
     const metersPer100Px = haversineMeters(p1, p2);
-    const niceMeters = [100, 200, 500, 1000, 2000, 5000, 10000, 25000];
+    const niceMeters = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 25000];
     let chosen = 1000;
     for (const m of niceMeters) {
       if (m <= metersPer100Px * 1.45) {
@@ -225,91 +280,117 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Matte Background & subtle grid
+    // 1. Matte Background
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, size.width, size.height);
 
-    ctx.strokeStyle = palette.grid;
-    ctx.lineWidth = 1;
-    const gridSpacing = 64;
-    ctx.beginPath();
-    for (let x = 0; x < size.width; x += gridSpacing) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, size.height);
-    }
-    for (let y = 0; y < size.height; y += gridSpacing) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(size.width, y);
-    }
-    ctx.stroke();
+    // 2. Real-World Web Mercator Basemap Tiles (Google Maps-style streets, parks, rivers & labels)
+    const tileZoom = Math.max(2, Math.min(18, Math.round(proj.zoom)));
+    const scaleFactor = Math.pow(2, proj.zoom - tileZoom);
+    const drawnTileSize = TILE_SIZE * scaleFactor;
+    const maxTileIdx = Math.pow(2, tileZoom);
 
-    // 2. Road Network Edges grouped by tier
-    const zoomWidthScale = Math.min(2.2, Math.max(0.75, Math.sqrt(view?.zoom ?? 1)));
-    const tiers = ["service", "residential", "tertiary", "secondary", "primary", "trunk", "motorway"];
-    const byTier = new Map<string, PreviewEdge[]>();
-    for (const t of tiers) byTier.set(t, []);
-    for (const e of edges) {
-      const list = byTier.get(e.road_class) ?? byTier.get("residential")!;
-      list.push(e);
-    }
+    const topLeftWX = proj.centerWX - size.width * 0.5;
+    const topLeftWY = proj.centerWY - size.height * 0.5;
+    const minTX = Math.floor(topLeftWX / drawnTileSize);
+    const maxTX = Math.floor((topLeftWX + size.width) / drawnTileSize);
+    const minTY = Math.max(0, Math.floor(topLeftWY / drawnTileSize));
+    const maxTY = Math.min(maxTileIdx - 1, Math.floor((topLeftWY + size.height) / drawnTileSize));
 
-    ctx.lineCap = "round";
-    for (const tier of tiers) {
-      const list = byTier.get(tier)!;
-      if (list.length === 0) continue;
-      const style = palette.roads[tier] ?? palette.roads.residential;
+    ctx.save();
+    ctx.filter = palette.tileFilter;
+    for (let ty = minTY; ty <= maxTY; ty++) {
+      for (let tx = minTX; tx <= maxTX; tx++) {
+        const wrappedX = ((tx % maxTileIdx) + maxTileIdx) % maxTileIdx;
+        const key = `${tileZoom}:${wrappedX}:${ty}`;
+        const cached = tileCacheRef.current.get(key);
+        const dx = tx * drawnTileSize - topLeftWX;
+        const dy = ty * drawnTileSize - topLeftWY;
 
-      if (!showTrafficOverlay) {
-        ctx.strokeStyle = style.stroke;
-        ctx.globalAlpha = style.alpha;
-        ctx.lineWidth = style.width * zoomWidthScale;
-        ctx.beginPath();
-        for (const e of list) {
-          const [x1, y1] = proj.toScreen(e.from[0], e.from[1]);
-          const [x2, y2] = proj.toScreen(e.to[0], e.to[1]);
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
+        if (cached instanceof HTMLImageElement) {
+          ctx.drawImage(cached, dx, dy, drawnTileSize + 0.5, drawnTileSize + 0.5);
+        } else if (!cached) {
+          tileCacheRef.current.set(key, "loading");
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => {
+            tileCacheRef.current.set(key, img);
+            setTileTick((t) => t + 1);
+          };
+          img.onerror = () => {
+            tileCacheRef.current.set(key, "error");
+          };
+          img.src = tileUrl(theme, tileZoom, wrappedX, ty);
         }
-        ctx.stroke();
-      } else {
-        const normal: PreviewEdge[] = [];
+      }
+    }
+    ctx.restore();
+
+    // Soft matte atmospheric veil so route & graph pop cleanly
+    ctx.fillStyle = palette.tileOverlay;
+    ctx.fillRect(0, 0, size.width, size.height);
+
+    // 3. Graph Network Overlay (only drawn when Traffic Heatmap is active for crisp Google Maps-style clarity & max FPS)
+    const zoomWidthScale = Math.min(2.0, Math.max(0.7, (proj.zoom - 10) * 0.32));
+    if (showTrafficOverlay && edges.length > 0) {
+      const tiers = ["service", "residential", "tertiary", "secondary", "primary", "trunk", "motorway"];
+      const byTier = new Map<string, PreviewEdge[]>();
+      for (const t of tiers) byTier.set(t, []);
+      for (const e of edges) {
+        const list = byTier.get(e.road_class) ?? byTier.get("residential")!;
+        list.push(e);
+      }
+
+      ctx.lineCap = "round";
+      const margin = 40;
+      for (const tier of tiers) {
+        const list = byTier.get(tier)!;
+        if (list.length === 0) continue;
+        const style = palette.roads[tier] ?? palette.roads.residential;
+
         const moderate: PreviewEdge[] = [];
         const heavy: PreviewEdge[] = [];
         for (const e of list) {
-          if (e.traffic_factor >= 1.65) heavy.push(e);
+          if (e.traffic_factor >= 1.45) heavy.push(e);
           else if (e.traffic_factor >= 1.2) moderate.push(e);
-          else normal.push(e);
         }
 
         const drawBatch = (batch: PreviewEdge[], color: string, alpha: number, wMul: number) => {
           if (batch.length === 0) return;
           ctx.strokeStyle = color;
           ctx.globalAlpha = alpha;
-          ctx.lineWidth = style.width * zoomWidthScale * wMul;
+          ctx.lineWidth = Math.max(1.5, style.width * zoomWidthScale * wMul);
           ctx.beginPath();
           for (const e of batch) {
             const [x1, y1] = proj.toScreen(e.from[0], e.from[1]);
             const [x2, y2] = proj.toScreen(e.to[0], e.to[1]);
+            if (
+              (x1 < -margin && x2 < -margin) ||
+              (x1 > size.width + margin && x2 > size.width + margin) ||
+              (y1 < -margin && y2 < -margin) ||
+              (y1 > size.height + margin && y2 > size.height + margin)
+            ) {
+              continue;
+            }
             ctx.moveTo(x1, y1);
             ctx.lineTo(x2, y2);
           }
           ctx.stroke();
         };
 
-        drawBatch(normal, style.stroke, style.alpha * 0.72, 1.0);
-        drawBatch(moderate, palette.trafficModerate, 0.85, 1.3);
-        drawBatch(heavy, palette.trafficHeavy, 0.92, 1.55);
+        drawBatch(moderate, palette.trafficModerate, 0.78, 1.35);
+        drawBatch(heavy, palette.trafficHeavy, 0.88, 1.65);
       }
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
 
-    // 3. Explored Search Frontier Cloud
+    // 4. Explored Search Frontier Cloud
     if (showExplored && exploredCoords.length > 0) {
       const limit = Math.max(
         1,
         Math.min(exploredCoords.length, Math.floor(exploredCoords.length * wavefrontProgress)),
       );
-      const radius = Math.max(1.5, Math.min(3.3, 1.9 * Math.sqrt(view?.zoom ?? 1)));
+      const radius = Math.max(1.8, Math.min(3.8, 1.7 * zoomWidthScale));
 
       const buckets = [
         { color: palette.exploredBuckets[0], start: 0, end: Math.floor(limit * 0.35) },
@@ -332,44 +413,87 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       }
     }
 
-    // 4. Optimal Route Polyline (Aquamarine Halo + Crisp Core)
+    // 5. Optimal Route Polyline (Navigation Casing + Aquamarine Core + Direction Chevrons A -> B)
     if (routeCoords.length >= 2) {
+      const screenPts: [number, number][] = routeCoords.map(([lon, lat]) =>
+        proj.toScreen(lon, lat),
+      );
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
 
+      // Soft ambient halo
       ctx.strokeStyle = palette.routeHalo;
-      ctx.lineWidth = 9 * Math.min(1.6, zoomWidthScale);
+      ctx.lineWidth = 12 * Math.min(1.4, Math.max(0.85, zoomWidthScale));
       ctx.beginPath();
-      for (let i = 0; i < routeCoords.length; i++) {
-        const [x, y] = proj.toScreen(routeCoords[i][0], routeCoords[i][1]);
+      for (let i = 0; i < screenPts.length; i++) {
+        const [x, y] = screenPts[i];
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.stroke();
 
-      ctx.strokeStyle = palette.routeCore;
-      ctx.lineWidth = 3.2 * Math.min(1.5, zoomWidthScale);
+      // High-contrast casing (Google Maps-style road outline)
+      ctx.strokeStyle = palette.pinStroke;
+      ctx.lineWidth = 6.6 * Math.min(1.35, Math.max(0.9, zoomWidthScale));
       ctx.beginPath();
-      for (let i = 0; i < routeCoords.length; i++) {
-        const [x, y] = proj.toScreen(routeCoords[i][0], routeCoords[i][1]);
+      for (let i = 0; i < screenPts.length; i++) {
+        const [x, y] = screenPts[i];
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.stroke();
+
+      // Crisp aquamarine navigation core
+      ctx.strokeStyle = palette.routeCore;
+      ctx.lineWidth = 4.2 * Math.min(1.35, Math.max(0.9, zoomWidthScale));
+      ctx.beginPath();
+      for (let i = 0; i < screenPts.length; i++) {
+        const [x, y] = screenPts[i];
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Directional chevrons every ~54px along the path from A to B
+      let distAccum = 28;
+      const chevronSpacing = 54;
+      ctx.strokeStyle = palette.pinStroke;
+      ctx.lineWidth = 1.8;
+      for (let i = 1; i < screenPts.length; i++) {
+        const [x1, y1] = screenPts[i - 1];
+        const [x2, y2] = screenPts[i];
+        const segLen = Math.hypot(x2 - x1, y2 - y1);
+        if (segLen < 1) continue;
+        let offset = chevronSpacing - distAccum;
+        while (offset <= segLen) {
+          const t = offset / segLen;
+          const cx = x1 + (x2 - x1) * t;
+          const cy = y1 + (y2 - y1) * t;
+          const angle = Math.atan2(y2 - y1, x2 - x1);
+          const arm = 4.2;
+          ctx.beginPath();
+          ctx.moveTo(cx - arm * Math.cos(angle - 0.65), cy - arm * Math.sin(angle - 0.65));
+          ctx.lineTo(cx, cy);
+          ctx.lineTo(cx - arm * Math.cos(angle + 0.65), cy - arm * Math.sin(angle + 0.65));
+          ctx.stroke();
+          offset += chevronSpacing;
+        }
+        distAccum = (distAccum + segLen) % chevronSpacing;
+      }
     }
 
-    // 5. Start & End Markers
+    // 6. Start & End Markers
     const drawPin = (coord: Coord, fill: string, label: string) => {
       const [x, y] = proj.toScreen(coord.lon, coord.lat);
       ctx.beginPath();
-      ctx.arc(x, y, 7.5, 0, Math.PI * 2);
+      ctx.arc(x, y, 8.5, 0, Math.PI * 2);
       ctx.fillStyle = fill;
       ctx.fill();
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.4;
       ctx.strokeStyle = palette.pinStroke;
       ctx.stroke();
 
-      ctx.font = "600 10px Inter, sans-serif";
+      ctx.font = "700 10px Inter, sans-serif";
       ctx.fillStyle = palette.pinStroke;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -392,15 +516,16 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     size,
     view,
     theme,
+    tileTick,
     getProjection,
   ]);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     if (!view) return;
-    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    const delta = e.deltaY < 0 ? 0.35 : -0.35;
     setView((prev) =>
-      prev ? { ...prev, zoom: Math.max(0.45, Math.min(18, prev.zoom * factor)) } : prev,
+      prev ? { ...prev, zoom: Math.max(10, Math.min(18, prev.zoom + delta)) } : prev,
     );
   };
 
@@ -411,8 +536,8 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       moved: false,
       startX: e.clientX,
       startY: e.clientY,
-      origCenterLon: view.centerLon,
-      origCenterLat: view.centerLat,
+      origCenterWorldX: lonToWorldX(view.centerLon, view.zoom),
+      origCenterWorldY: latToWorldY(view.centerLat, view.zoom),
     };
   };
 
@@ -433,12 +558,12 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       dragRef.current.moved = true;
     }
     if (dragRef.current.moved) {
-      const dLon = -dx / (proj.cosLat * proj.scale);
-      const dLat = dy / proj.scale;
+      const nextWX = dragRef.current.origCenterWorldX - dx;
+      const nextWY = dragRef.current.origCenterWorldY - dy;
       setView({
         ...view,
-        centerLon: dragRef.current.origCenterLon + dLon,
-        centerLat: dragRef.current.origCenterLat + dLat,
+        centerLon: worldXToLon(nextWX, view.zoom),
+        centerLat: worldYToLat(nextWY, view.zoom),
       });
     }
   };
@@ -491,7 +616,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
             className="canvas-ctrl-btn"
             title="Acercar"
             onClick={() =>
-              setView((v) => (v ? { ...v, zoom: Math.min(18, v.zoom * 1.35) } : v))
+              setView((v) => (v ? { ...v, zoom: Math.min(18, v.zoom + 0.6) } : v))
             }
           >
             <Plus size={15} />
@@ -501,7 +626,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
             className="canvas-ctrl-btn"
             title="Alejar"
             onClick={() =>
-              setView((v) => (v ? { ...v, zoom: Math.max(0.45, v.zoom / 1.35) } : v))
+              setView((v) => (v ? { ...v, zoom: Math.max(10, v.zoom - 0.6) } : v))
             }
           >
             <Minus size={15} />
@@ -529,6 +654,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
           {hoverCoord
             ? `${hoverCoord.lat.toFixed(5)}, ${hoverCoord.lon.toFixed(5)}`
             : "Mueve el cursor sobre el mapa"}
+          <span style={{ opacity: 0.55, marginLeft: 8 }}>© OpenStreetMap</span>
         </div>
       </div>
     </div>

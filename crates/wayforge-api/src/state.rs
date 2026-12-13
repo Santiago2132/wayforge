@@ -1,10 +1,13 @@
-use std::sync::RwLock;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use serde::Serialize;
 use wayforge_core::{
     generate_urban_network, Coord, CsrGraph, IngestReport, PresetRoute, UrbanConfig,
 };
+
+use crate::overpass::fetch_osm_region_graph;
 
 /// Metadata for a selectable country/city metropolitan graph.
 #[derive(Debug, Clone, Serialize)]
@@ -146,10 +149,12 @@ pub struct ActiveDataset {
 }
 
 /// Shared routing engine state held across all Axum worker threads.
-/// Supports hot-swapping between country/city road networks via [`AppState::select_region`].
+/// Supports hot-swapping between country/city road networks via [`AppState::select_region_async`],
+/// fetching real OpenStreetMap roads from Overpass with in-memory caching and procedural fallback.
 #[derive(Debug)]
 pub struct AppState {
-    pub dataset: RwLock<ActiveDataset>,
+    pub dataset: RwLock<Arc<ActiveDataset>>,
+    pub cache: RwLock<HashMap<String, Arc<ActiveDataset>>>,
     pub regions: Vec<RegionDescriptor>,
     pub started_at: Instant,
 }
@@ -157,44 +162,91 @@ pub struct AppState {
 impl AppState {
     /// Creates an [`AppState`] from a loaded graph, ingestion telemetry, and preset routes.
     pub fn new(graph: CsrGraph, report: IngestReport, presets: Vec<PresetRoute>) -> Self {
+        let initial = Arc::new(ActiveDataset {
+            region_id: "co-medellin".to_string(),
+            graph,
+            report,
+            presets,
+        });
+        let mut cache = HashMap::new();
+        cache.insert("co-medellin".to_string(), Arc::clone(&initial));
         Self {
-            dataset: RwLock::new(ActiveDataset {
-                region_id: "co-medellin".to_string(),
-                graph,
-                report,
-                presets,
-            }),
+            dataset: RwLock::new(initial),
+            cache: RwLock::new(cache),
             regions: built_in_regions(),
             started_at: Instant::now(),
         }
     }
 
     /// Switches the active road network to one of the built-in country/city regions.
-    pub fn select_region(&self, region_id: &str) -> Result<(), String> {
+    /// Fetches real OpenStreetMap streets via Overpass (cached in memory), falling back
+    /// to the procedural generator only if Overpass is unreachable.
+    pub async fn select_region_async(&self, region_id: &str) -> Result<(), String> {
         let region = self
             .regions
             .iter()
             .find(|r| r.id == region_id)
+            .cloned()
             .ok_or_else(|| format!("Unknown region_id '{region_id}'"))?;
 
-        let config = UrbanConfig {
-            grid_size: region.grid_size,
-            center: region.center,
-            seed: region.seed,
-            name: format!("{}, {} ({}x{})", region.city_name, region.country_name, region.grid_size, region.grid_size),
+        // Fast path: return cached region immediately
+        if let Ok(cache_guard) = self.cache.read() {
+            if let Some(cached) = cache_guard.get(region_id) {
+                let mut ds_guard = self
+                    .dataset
+                    .write()
+                    .map_err(|_| "State lock poisoned".to_string())?;
+                *ds_guard = Arc::clone(cached);
+                return Ok(());
+            }
+        }
+
+        // Fetch real OpenStreetMap road network from Overpass
+        let (graph, report, presets) = match fetch_osm_region_graph(&region).await {
+            Ok(osm_data) => {
+                tracing::info!(
+                    region = %region.id,
+                    nodes = osm_data.0.node_count(),
+                    edges = osm_data.0.edge_count(),
+                    "Loaded real OpenStreetMap road network via Overpass"
+                );
+                osm_data
+            }
+            Err(err) => {
+                tracing::warn!(
+                    region = %region.id,
+                    error = %err,
+                    "Overpass fetch failed; falling back to synthetic metropolitan network"
+                );
+                let config = UrbanConfig {
+                    grid_size: region.grid_size,
+                    center: region.center,
+                    seed: region.seed,
+                    name: format!(
+                        "{}, {} (Fallback {}x{})",
+                        region.city_name, region.country_name, region.grid_size, region.grid_size
+                    ),
+                };
+                generate_urban_network(&config)
+            }
         };
 
-        let (graph, report, presets) = generate_urban_network(&config);
-        let mut guard = self
-            .dataset
-            .write()
-            .map_err(|_| "State lock poisoned".to_string())?;
-        *guard = ActiveDataset {
+        let next = Arc::new(ActiveDataset {
             region_id: region.id.to_string(),
             graph,
             report,
             presets,
-        };
+        });
+
+        if let Ok(mut cache_guard) = self.cache.write() {
+            cache_guard.insert(region.id.to_string(), Arc::clone(&next));
+        }
+
+        let mut ds_guard = self
+            .dataset
+            .write()
+            .map_err(|_| "State lock poisoned".to_string())?;
+        *ds_guard = next;
         Ok(())
     }
 }
