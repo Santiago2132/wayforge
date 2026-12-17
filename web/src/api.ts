@@ -45,6 +45,14 @@ export function selectRegion(regionId: string): Promise<StatsResponse> {
   });
 }
 
+export function loadCustomArea(center: Coord, label?: string): Promise<StatsResponse> {
+  return requestJson<StatsResponse>("/api/regions/load-area", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ center, label }),
+  });
+}
+
 export function fetchGraphPreview(maxEdges = 18000): Promise<GraphPreviewResponse> {
   return requestJson<GraphPreviewResponse>(`/api/graph/preview?max_edges=${maxEdges}`);
 }

@@ -17,6 +17,7 @@ import {
   fetchGraphPreview,
   fetchRegions,
   fetchStats,
+  loadCustomArea,
   postCompare,
   postRoute,
   selectRegion,
@@ -66,7 +67,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
   const [regions, setRegions] = useState<RegionDescriptor[]>([]);
-  const [activeRegionId, setActiveRegionId] = useState<string>("co-medellin");
+  const [activeRegionId, setActiveRegionId] = useState<string>("co-bucaramanga");
   const [selectedCountry, setSelectedCountry] = useState<string>("CO");
   const [switchingRegion, setSwitchingRegion] = useState(false);
 
@@ -95,8 +96,10 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [outOfZoneCoord, setOutOfZoneCoord] = useState<Coord | null>(null);
 
   const animRef = useRef<number | null>(null);
+  const regionReqSeqRef = useRef<number>(0);
 
   // Sync theme attribute to <html>
   useEffect(() => {
@@ -186,35 +189,87 @@ export function App() {
     };
   }, []);
 
-  // Switch active city/region on the backend
-  const handleSelectRegion = useCallback(async (regionId: string) => {
-    if (regionId === activeRegionId) return;
-    setSwitchingRegion(true);
-    setError(null);
-    setComparison(null);
-    try {
-      const newStats = await selectRegion(regionId);
-      const newPreview = await fetchGraphPreview(18000);
-      setActiveRegionId(newStats.active_region_id);
-      setStats(newStats);
-      setPreview(newPreview);
-      if (newStats.presets.length > 0) {
-        const p0 = newStats.presets[0];
-        setActivePresetId(p0.id);
-        setStartCoord(p0.start);
-        setEndCoord(p0.end);
-      } else {
-        setActivePresetId("");
-        setStartCoord(null);
-        setEndCoord(null);
-        setRoute(null);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo cambiar de región");
-    } finally {
-      setSwitchingRegion(false);
+  // Apply newly loaded dataset stats + preview cleanly without stale routes
+  const applyLoadedRegion = useCallback(async (newStats: StatsResponse, reqSeq: number) => {
+    const newPreview = await fetchGraphPreview(18000);
+    if (reqSeq !== regionReqSeqRef.current) return;
+    setActiveRegionId(newStats.active_region_id);
+    setStats(newStats);
+    setPreview(newPreview);
+    setOutOfZoneCoord(null);
+    if (newStats.presets.length > 0) {
+      const p0 = newStats.presets[0];
+      setActivePresetId(p0.id);
+      setStartCoord(p0.start);
+      setEndCoord(p0.end);
+    } else {
+      setActivePresetId("");
+      setStartCoord(null);
+      setEndCoord(null);
+      setRoute(null);
     }
-  }, [activeRegionId]);
+  }, []);
+
+  // Switch active city/region on the backend
+  const handleSelectRegion = useCallback(
+    async (regionId: string) => {
+      if (regionId === activeRegionId) return;
+      const reqSeq = ++regionReqSeqRef.current;
+      setSwitchingRegion(true);
+      setError(null);
+      setOutOfZoneCoord(null);
+      setComparison(null);
+      setRoute(null);
+      setStartCoord(null);
+      setEndCoord(null);
+      try {
+        const newStats = await selectRegion(regionId);
+        if (reqSeq !== regionReqSeqRef.current) return;
+        await applyLoadedRegion(newStats, reqSeq);
+      } catch (err) {
+        if (reqSeq === regionReqSeqRef.current) {
+          setError(err instanceof Error ? err.message : "No se pudo cambiar de región");
+        }
+      } finally {
+        if (reqSeq === regionReqSeqRef.current) {
+          setSwitchingRegion(false);
+        }
+      }
+    },
+    [activeRegionId, applyLoadedRegion],
+  );
+
+  // Dynamically load real OSM streets around any coordinate the user panned or clicked on
+  const handleLoadAreaHere = useCallback(
+    async (center: Coord) => {
+      const reqSeq = ++regionReqSeqRef.current;
+      setSwitchingRegion(true);
+      setError(null);
+      setOutOfZoneCoord(null);
+      setComparison(null);
+      setRoute(null);
+      setStartCoord(null);
+      setEndCoord(null);
+      try {
+        const newStats = await loadCustomArea(center);
+        if (reqSeq !== regionReqSeqRef.current) return;
+        await applyLoadedRegion(newStats, reqSeq);
+      } catch (err) {
+        if (reqSeq === regionReqSeqRef.current) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "No se pudieron cargar calles reales en esta zona",
+          );
+        }
+      } finally {
+        if (reqSeq === regionReqSeqRef.current) {
+          setSwitchingRegion(false);
+        }
+      }
+    },
+    [applyLoadedRegion],
+  );
 
   const handleCountryChange = (countryCode: string) => {
     setSelectedCountry(countryCode);
@@ -265,6 +320,21 @@ export function App() {
   }, [startCoord, endCoord, algorithm, profile, trafficConfig]);
 
   const handleMapClick = (coord: Coord) => {
+    if (switchingRegion) return;
+    const bbox = preview?.bounding_box ?? stats?.bounding_box ?? null;
+    if (bbox) {
+      const margin = 0.0025;
+      const inside =
+        coord.lat >= bbox.min_lat - margin &&
+        coord.lat <= bbox.max_lat + margin &&
+        coord.lon >= bbox.min_lon - margin &&
+        coord.lon <= bbox.max_lon + margin;
+      if (!inside) {
+        setOutOfZoneCoord(coord);
+        return;
+      }
+    }
+    setOutOfZoneCoord(null);
     setActivePresetId("");
     setComparison(null);
     if (clickMode === "start") {
@@ -614,6 +684,21 @@ export function App() {
         {/* Right Stage: Map Canvas + Telemetry Dock */}
         <section className="stage-column">
           {error && <div className="error-banner">{error}</div>}
+          {outOfZoneCoord && (
+            <div className="info-banner">
+              <span>
+                Ese punto está fuera de la zona vial cargada actualmente.
+              </span>
+              <button
+                type="button"
+                className="info-banner-btn"
+                disabled={switchingRegion}
+                onClick={() => void handleLoadAreaHere(outOfZoneCoord)}
+              >
+                {switchingRegion ? "Cargando calles..." : "Cargar calles reales en ese punto"}
+              </button>
+            </div>
+          )}
 
           <div className="canvas-wrapper">
             <RoadCanvas
@@ -628,7 +713,9 @@ export function App() {
               wavefrontProgress={wavefrontProgress}
               clickTargetMode={clickMode}
               theme={theme}
+              loadingArea={switchingRegion}
               onMapClick={handleMapClick}
+              onLoadAreaHere={(c) => void handleLoadAreaHere(c)}
             />
           </div>
 
@@ -678,10 +765,10 @@ export function App() {
               <div className="metric-card">
                 <div className="metric-label">Región Activa</div>
                 <div className="metric-value" style={{ fontSize: "0.92rem" }}>
-                  {activeRegion ? activeRegion.city_name : "--"}
+                  {activeRegion ? activeRegion.city_name : stats ? stats.dataset_name.split(",")[0] : "--"}
                 </div>
                 <div className="metric-sub">
-                  {activeRegion ? activeRegion.country_name : "--"}
+                  {activeRegion ? activeRegion.country_name : "Zona personalizada OSM"}
                 </div>
               </div>
             </div>

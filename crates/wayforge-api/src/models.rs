@@ -46,6 +46,12 @@ pub struct SelectRegionRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct LoadAreaRequest {
+    pub center: Coord,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GraphPreviewQuery {
     pub max_edges: Option<usize>,
 }

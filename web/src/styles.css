@@ -700,6 +700,40 @@ body,
   gap: 10px;
 }
 
+.hud-left-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.hud-load-area-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-md);
+  transition: background-color 0.15s ease;
+}
+
+.hud-load-area-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.hud-load-area-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .hud-pill {
   pointer-events: auto;
   display: inline-flex;
@@ -805,7 +839,7 @@ body,
   box-shadow: var(--shadow-sm);
 }
 
-/* Error Banner */
+/* Error & Info Banners */
 .error-banner {
   margin: 10px 16px 0;
   padding: 9px 12px;
@@ -815,6 +849,36 @@ body,
   color: var(--tone-danger);
   font-size: 0.78rem;
   font-weight: 500;
+}
+
+.info-banner {
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.info-banner-btn {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.info-banner-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
 }
 
 /* ============================================================================

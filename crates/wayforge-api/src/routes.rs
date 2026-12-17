@@ -14,8 +14,9 @@ use wayforge_core::{
 use crate::error::ApiError;
 use crate::models::{
     AlgorithmComparisonEntry, AlgorithmDescriptor, CompareRequest, CompareResponse,
-    GraphPreviewQuery, GraphPreviewResponse, HealthResponse, PreviewEdge, RegionsResponse,
-    RouteRequest, RouteResponse, SelectRegionRequest, SnappedEndpoint, StatsResponse,
+    GraphPreviewQuery, GraphPreviewResponse, HealthResponse, LoadAreaRequest, PreviewEdge,
+    RegionsResponse, RouteRequest, RouteResponse, SelectRegionRequest, SnappedEndpoint,
+    StatsResponse,
 };
 use crate::state::{ActiveDataset, AppState};
 
@@ -26,6 +27,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/stats", get(stats))
         .route("/api/regions", get(list_regions))
         .route("/api/regions/select", post(select_region))
+        .route("/api/regions/load-area", post(load_custom_area))
         .route("/api/graph/preview", get(graph_preview))
         .route("/api/route", post(compute_route))
         .route("/api/compare", post(compare_algorithms))
@@ -93,6 +95,21 @@ async fn select_region(
 ) -> Result<Json<StatsResponse>, ApiError> {
     state
         .select_region_async(&req.region_id)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    let ds = state
+        .dataset
+        .read()
+        .map_err(|_| ApiError::Internal("Dataset lock poisoned".to_string()))?;
+    Ok(Json(build_stats_response(&ds)))
+}
+
+async fn load_custom_area(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoadAreaRequest>,
+) -> Result<Json<StatsResponse>, ApiError> {
+    state
+        .load_custom_area_async(req.center, req.label)
         .await
         .map_err(ApiError::BadRequest)?;
     let ds = state

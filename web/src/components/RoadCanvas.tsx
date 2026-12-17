@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Compass, Maximize2, Minus, Plus } from "lucide-react";
+import { Compass, Download, Maximize2, Minus, Plus } from "lucide-react";
 import type { BoundingBox, Coord, PreviewEdge, ThemeMode } from "../types";
 
 interface RoadCanvasProps {
@@ -14,13 +14,15 @@ interface RoadCanvasProps {
   wavefrontProgress: number;
   clickTargetMode: "start" | "end";
   theme: ThemeMode;
+  loadingArea: boolean;
   onMapClick: (coord: Coord) => void;
+  onLoadAreaHere: (center: Coord) => void;
 }
 
 interface ViewTransform {
   centerLon: number;
   centerLat: number;
-  /** Standard Web Mercator continuous zoom level (e.g. 11.5 .. 17.5) */
+  /** Standard Web Mercator continuous zoom level (5 .. 18) */
   zoom: number;
 }
 
@@ -28,6 +30,9 @@ interface CanvasPalette {
   bg: string;
   tileFilter: string;
   tileOverlay: string;
+  zoneBorder: string;
+  zoneLabelBg: string;
+  zoneLabelText: string;
   roads: Record<string, { stroke: string; width: number; alpha: number }>;
   trafficModerate: string;
   trafficHeavy: string;
@@ -42,9 +47,11 @@ interface CanvasPalette {
 const PALETTES: Record<ThemeMode, CanvasPalette> = {
   light: {
     bg: "#efede5",
-    // Warm matte tint over OpenStreetMap tiles (Google Maps-style streets, parks & labels)
     tileFilter: "sepia(14%) saturate(82%) contrast(96%) brightness(102%)",
     tileOverlay: "rgba(245, 244, 239, 0.14)",
+    zoneBorder: "rgba(13, 148, 136, 0.55)",
+    zoneLabelBg: "rgba(250, 249, 245, 0.88)",
+    zoneLabelText: "#0f766e",
     roads: {
       motorway: { stroke: "#0f766e", width: 1.9, alpha: 0.42 },
       trunk: { stroke: "#14b8a6", width: 1.5, alpha: 0.36 },
@@ -70,9 +77,11 @@ const PALETTES: Record<ThemeMode, CanvasPalette> = {
   },
   dark: {
     bg: "#161513",
-    // Warm matte charcoal dark-mode transform over OpenStreetMap tiles (no API key needed)
     tileFilter: "invert(92%) hue-rotate(180deg) brightness(92%) contrast(88%) sepia(14%)",
     tileOverlay: "rgba(26, 25, 23, 0.18)",
+    zoneBorder: "rgba(45, 212, 191, 0.52)",
+    zoneLabelBg: "rgba(34, 33, 30, 0.88)",
+    zoneLabelText: "#5eead4",
     roads: {
       motorway: { stroke: "#2dd4bf", width: 1.8, alpha: 0.42 },
       trunk: { stroke: "#14b8a6", width: 1.4, alpha: 0.32 },
@@ -124,7 +133,7 @@ function worldYToLat(wy: number, zoom: number): number {
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
 }
 
-function tileUrl(_theme: ThemeMode, z: number, x: number, y: number): string {
+function tileUrl(z: number, x: number, y: number): string {
   return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 }
 
@@ -140,6 +149,15 @@ function haversineMeters(a: Coord, b: Coord): number {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+function isInsideBbox(coord: Coord, bbox: BoundingBox): boolean {
+  return (
+    coord.lat >= bbox.min_lat &&
+    coord.lat <= bbox.max_lat &&
+    coord.lon >= bbox.min_lon &&
+    coord.lon <= bbox.max_lon
+  );
+}
+
 export const RoadCanvas: React.FC<RoadCanvasProps> = ({
   bbox,
   edges,
@@ -152,15 +170,20 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
   wavefrontProgress,
   clickTargetMode,
   theme,
+  loadingArea,
   onMapClick,
+  onLoadAreaHere,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const tileCacheRef = useRef<Map<string, HTMLImageElement | "loading" | "error">>(new Map());
+  const tileCacheRef = useRef<Map<string, HTMLImageElement | "loading">>(new Map());
   const [tileTick, setTileTick] = useState(0);
 
   const [size, setSize] = useState({ width: 960, height: 640 });
   const [view, setView] = useState<ViewTransform | null>(null);
+  const viewRef = useRef<ViewTransform | null>(null);
+  viewRef.current = view;
+
   const [hoverCoord, setHoverCoord] = useState<Coord | null>(null);
   const [scaleInfo, setScaleInfo] = useState<{ label: string; px: number }>({
     label: "1 km",
@@ -176,17 +199,20 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     origCenterWorldY: 0,
   });
 
-  const computeFitZoom = useCallback(
-    (box: BoundingBox, w: number, h: number): number => {
-      const spanX0 = Math.max(1e-6, Math.abs(lonToWorldX(box.max_lon, 0) - lonToWorldX(box.min_lon, 0)));
-      const spanY0 = Math.max(1e-6, Math.abs(latToWorldY(box.min_lat, 0) - latToWorldY(box.max_lat, 0)));
-      const pad = 0.84;
-      const zx = Math.log2((w * pad) / spanX0);
-      const zy = Math.log2((h * pad) / spanY0);
-      return Math.max(10, Math.min(16.5, Math.min(zx, zy)));
-    },
-    [],
-  );
+  const computeFitZoom = useCallback((box: BoundingBox, w: number, h: number): number => {
+    const spanX0 = Math.max(
+      1e-6,
+      Math.abs(lonToWorldX(box.max_lon, 0) - lonToWorldX(box.min_lon, 0)),
+    );
+    const spanY0 = Math.max(
+      1e-6,
+      Math.abs(latToWorldY(box.min_lat, 0) - latToWorldY(box.max_lat, 0)),
+    );
+    const pad = 0.82;
+    const zx = Math.log2((w * pad) / spanX0);
+    const zy = Math.log2((h * pad) / spanY0);
+    return Math.max(6, Math.min(16.2, Math.min(zx, zy)));
+  }, []);
 
   const resetView = useCallback(() => {
     if (!bbox) return;
@@ -223,6 +249,43 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  // Non-passive wheel listener so zooming toward cursor works smoothly without scrolling the page
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const prev = viewRef.current;
+      if (!prev) return;
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+
+      const delta = e.deltaY < 0 ? 0.45 : -0.45;
+      const nextZoom = Math.max(5, Math.min(18, prev.zoom + delta));
+      if (nextZoom === prev.zoom) return;
+
+      // Anchor zoom around the cursor position (Google Maps behavior)
+      const oldCenterWX = lonToWorldX(prev.centerLon, prev.zoom);
+      const oldCenterWY = latToWorldY(prev.centerLat, prev.zoom);
+      const cursorLon = worldXToLon(oldCenterWX + (mx - rect.width * 0.5), prev.zoom);
+      const cursorLat = worldYToLat(oldCenterWY + (my - rect.height * 0.5), prev.zoom);
+
+      const newCursorWX = lonToWorldX(cursorLon, nextZoom);
+      const newCursorWY = latToWorldY(cursorLat, nextZoom);
+      const newCenterWX = newCursorWX - (mx - rect.width * 0.5);
+      const newCenterWY = newCursorWY - (my - rect.height * 0.5);
+
+      setView({
+        centerLon: worldXToLon(newCenterWX, nextZoom),
+        centerLat: worldYToLat(newCenterWY, nextZoom),
+        zoom: nextZoom,
+      });
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, []);
+
   const getProjection = useCallback(() => {
     if (!view) return null;
     const centerWX = lonToWorldX(view.centerLon, view.zoom);
@@ -252,7 +315,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     const p1 = proj.toGeo(size.width * 0.5, size.height * 0.5);
     const p2 = proj.toGeo(size.width * 0.5 + 100, size.height * 0.5);
     const metersPer100Px = haversineMeters(p1, p2);
-    const niceMeters = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 25000];
+    const niceMeters = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
     let chosen = 1000;
     for (const m of niceMeters) {
       if (m <= metersPer100Px * 1.45) {
@@ -284,7 +347,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, size.width, size.height);
 
-    // 2. Real-World Web Mercator Basemap Tiles (Google Maps-style streets, parks, rivers & labels)
+    // 2. Real-World Web Mercator Basemap Tiles (OpenStreetMap, zero API key)
     const tileZoom = Math.max(2, Math.min(18, Math.round(proj.zoom)));
     const scaleFactor = Math.pow(2, proj.zoom - tileZoom);
     const drawnTileSize = TILE_SIZE * scaleFactor;
@@ -318,22 +381,66 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
             setTileTick((t) => t + 1);
           };
           img.onerror = () => {
-            tileCacheRef.current.set(key, "error");
+            // Allow retry later instead of permanently poisoning the tile cache
+            setTimeout(() => {
+              if (tileCacheRef.current.get(key) === "loading") {
+                tileCacheRef.current.delete(key);
+              }
+            }, 3000);
           };
-          img.src = tileUrl(theme, tileZoom, wrappedX, ty);
+          img.src = tileUrl(tileZoom, wrappedX, ty);
         }
       }
     }
     ctx.restore();
 
-    // Soft matte atmospheric veil so route & graph pop cleanly
+    // Soft matte veil
     ctx.fillStyle = palette.tileOverlay;
     ctx.fillRect(0, 0, size.width, size.height);
 
-    // 3. Graph Network Overlay (only drawn when Traffic Heatmap is active for crisp Google Maps-style clarity & max FPS)
+    // 2.5 Active Routable Zone Boundary Frame (so user clearly sees loaded street coverage)
+    if (bbox) {
+      const [xMin, yTop] = proj.toScreen(bbox.min_lon, bbox.max_lat);
+      const [xMax, yBot] = proj.toScreen(bbox.max_lon, bbox.min_lat);
+      const bw = xMax - xMin;
+      const bh = yBot - yTop;
+      if (bw > 12 && bh > 12) {
+        ctx.save();
+        ctx.strokeStyle = palette.zoneBorder;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([7, 5]);
+        ctx.strokeRect(xMin, yTop, bw, bh);
+        ctx.setLineDash([]);
+
+        const tagText = "Zona vial cargada";
+        ctx.font = "600 10px Inter, sans-serif";
+        const tw = ctx.measureText(tagText).width + 12;
+        const lx = Math.max(10, Math.min(size.width - tw - 10, xMin + 8));
+        const ly = Math.max(52, Math.min(size.height - 54, yTop + 8));
+        ctx.fillStyle = palette.zoneLabelBg;
+        ctx.beginPath();
+        ctx.roundRect(lx, ly, tw, 18, 5);
+        ctx.fill();
+        ctx.fillStyle = palette.zoneLabelText;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tagText, lx + 6, ly + 9.5);
+        ctx.restore();
+      }
+    }
+
+    // 3. Graph Network Overlay (only drawn when Traffic Heatmap is active)
     const zoomWidthScale = Math.min(2.0, Math.max(0.7, (proj.zoom - 10) * 0.32));
     if (showTrafficOverlay && edges.length > 0) {
-      const tiers = ["service", "residential", "tertiary", "secondary", "primary", "trunk", "motorway"];
+      const tiers = [
+        "service",
+        "residential",
+        "tertiary",
+        "secondary",
+        "primary",
+        "trunk",
+        "motorway",
+      ];
       const byTier = new Map<string, PreviewEdge[]>();
       for (const t of tiers) byTier.set(t, []);
       for (const e of edges) {
@@ -394,8 +501,16 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
 
       const buckets = [
         { color: palette.exploredBuckets[0], start: 0, end: Math.floor(limit * 0.35) },
-        { color: palette.exploredBuckets[1], start: Math.floor(limit * 0.35), end: Math.floor(limit * 0.7) },
-        { color: palette.exploredBuckets[2], start: Math.floor(limit * 0.7), end: Math.floor(limit * 0.94) },
+        {
+          color: palette.exploredBuckets[1],
+          start: Math.floor(limit * 0.35),
+          end: Math.floor(limit * 0.7),
+        },
+        {
+          color: palette.exploredBuckets[2],
+          start: Math.floor(limit * 0.7),
+          end: Math.floor(limit * 0.94),
+        },
         { color: palette.exploredBuckets[3], start: Math.floor(limit * 0.94), end: limit },
       ];
 
@@ -421,7 +536,6 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
 
-      // Soft ambient halo
       ctx.strokeStyle = palette.routeHalo;
       ctx.lineWidth = 12 * Math.min(1.4, Math.max(0.85, zoomWidthScale));
       ctx.beginPath();
@@ -432,7 +546,6 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       }
       ctx.stroke();
 
-      // High-contrast casing (Google Maps-style road outline)
       ctx.strokeStyle = palette.pinStroke;
       ctx.lineWidth = 6.6 * Math.min(1.35, Math.max(0.9, zoomWidthScale));
       ctx.beginPath();
@@ -443,7 +556,6 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
       }
       ctx.stroke();
 
-      // Crisp aquamarine navigation core
       ctx.strokeStyle = palette.routeCore;
       ctx.lineWidth = 4.2 * Math.min(1.35, Math.max(0.9, zoomWidthScale));
       ctx.beginPath();
@@ -505,6 +617,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
 
     ctx.restore();
   }, [
+    bbox,
     edges,
     exploredCoords,
     routeCoords,
@@ -519,15 +632,6 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     tileTick,
     getProjection,
   ]);
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    if (!view) return;
-    const delta = e.deltaY < 0 ? 0.35 : -0.35;
-    setView((prev) =>
-      prev ? { ...prev, zoom: Math.max(10, Math.min(18, prev.zoom + delta)) } : prev,
-    );
-  };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!view) return;
@@ -588,12 +692,14 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
     setHoverCoord(null);
   };
 
+  const viewCenterOutsideBbox =
+    view && bbox ? !isInsideBbox({ lat: view.centerLat, lon: view.centerLon }, bbox) : false;
+
   return (
     <div ref={containerRef} className="road-canvas-container">
       <canvas
         ref={canvasRef}
         className="road-canvas"
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
@@ -602,12 +708,28 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
 
       {/* Top Floating HUD */}
       <div className="canvas-hud-top">
-        <div className="hud-pill">
-          <span className={`mode-dot ${clickTargetMode}`} />
-          <span>
-            Clic en el mapa para fijar{" "}
-            <strong>{clickTargetMode === "start" ? "Origen (A)" : "Destino (B)"}</strong>
-          </span>
+        <div className="hud-left-stack">
+          <div className="hud-pill">
+            <span className={`mode-dot ${clickTargetMode}`} />
+            <span>
+              Clic dentro del recuadro para fijar{" "}
+              <strong>{clickTargetMode === "start" ? "Origen (A)" : "Destino (B)"}</strong>
+            </span>
+          </div>
+
+          {view && viewCenterOutsideBbox && (
+            <button
+              type="button"
+              className="hud-load-area-btn"
+              disabled={loadingArea}
+              onClick={() => onLoadAreaHere({ lat: view.centerLat, lon: view.centerLon })}
+            >
+              <Download size={14} />
+              <span>
+                {loadingArea ? "Descargando calles reales..." : "Cargar calles reales aquí"}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="canvas-controls">
@@ -616,7 +738,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
             className="canvas-ctrl-btn"
             title="Acercar"
             onClick={() =>
-              setView((v) => (v ? { ...v, zoom: Math.min(18, v.zoom + 0.6) } : v))
+              setView((v) => (v ? { ...v, zoom: Math.min(18, v.zoom + 0.7) } : v))
             }
           >
             <Plus size={15} />
@@ -626,7 +748,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
             className="canvas-ctrl-btn"
             title="Alejar"
             onClick={() =>
-              setView((v) => (v ? { ...v, zoom: Math.max(10, v.zoom - 0.6) } : v))
+              setView((v) => (v ? { ...v, zoom: Math.max(5, v.zoom - 0.7) } : v))
             }
           >
             <Minus size={15} />
@@ -634,7 +756,7 @@ export const RoadCanvas: React.FC<RoadCanvasProps> = ({
           <button
             type="button"
             className="canvas-ctrl-btn"
-            title="Centrar vista"
+            title="Centrar en zona vial activa"
             onClick={resetView}
           >
             <Maximize2 size={14} />

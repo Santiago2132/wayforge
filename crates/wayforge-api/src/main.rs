@@ -61,9 +61,21 @@ async fn main() {
                 Err(err) => {
                     tracing::warn!(
                         error = %err,
-                        "Overpass unavailable at startup; booting Quickstart synthetic network"
+                        "Overpass unavailable at startup; booting fallback synthetic network for {}",
+                        default_region.city_name
                     );
-                    generate_urban_network(&UrbanConfig::quickstart_metro())
+                    generate_urban_network(&UrbanConfig {
+                        grid_size: default_region.grid_size,
+                        center: default_region.center,
+                        seed: default_region.seed,
+                        name: format!(
+                            "{}, {} (Fallback {}x{})",
+                            default_region.city_name,
+                            default_region.country_name,
+                            default_region.grid_size,
+                            default_region.grid_size
+                        ),
+                    })
                 }
             }
         }
